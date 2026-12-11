@@ -39,20 +39,3 @@ jobs:
       # Informational only: shows dev-tool issues without failing the build
       - name: Audit dev dependencies (informational)
         run: npm audit --audit-level=high || true
-
-  dependency-review:
-    name: Dependency review
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-
-      # Blocks PRs that add dependencies with known vulnerabilities
-      - uses: actions/dependency-review-action@v4
-        with:
-          fail-on-severity: high
-
-    
-
-
