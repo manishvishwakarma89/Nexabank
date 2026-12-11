@@ -1,11 +1,40 @@
+# dependencies
 node_modules
-.next
-out
+.pnp
+.pnp.js
+
+# next.js
+.next/
+out/
+build/
+
+# testing
+coverage
+
+# production / standalone output
+dist
+
+# env files (never commit secrets like JWT_SECRET or MONGODB_URI)
 .env
-.env.local
-.env*.local
-!.env.local.example
+.env.*
+!.env.example
+
+# logs
 npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# misc
 .DS_Store
-.vscode
+*.pem
+*.tsbuildinfo
+next-env.d.ts
+
+# vercel
+.vercel
+
+# editor
+.vscode/*
+!.vscode/extensions.json
 .idea
