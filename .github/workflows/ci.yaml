@@ -1,0 +1,29 @@
+name: 'CI Sample'
+
+on:
+    workflow_dispatch:
+jobs:
+   code:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Clone the code"
+      run: echo "Clonning code from github"
+   build:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Building the docker image "
+      run: echo "sh docker build -t tag image"
+
+   test:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Docker build test "
+      run: echo "sh docker ps"
+    
+   deploy:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Code deploy using docker compose "
+      run: echo "sh docker compose up -d"
+    
