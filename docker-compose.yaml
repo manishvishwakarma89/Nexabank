@@ -1,0 +1,43 @@
+services:
+  app:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: nexabank-app
+    ports:
+      - "3000:3000"
+    env_file:
+      - ./.env.local
+    environment:
+      NODE_ENV: production
+      MONGODB_URI: mongodb://mongo:27017/nexabank
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks:
+      - nexabank-net
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:7
+    container_name: nexabank-mongo
+    environment:
+      MONGO_INITDB_DATABASE: nexabank
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+    networks:
+      - nexabank-net
+    restart: unless-stopped
+
+networks:
+  nexabank-net:
+    driver: bridge
+
+volumes:
+  mongo_data:
