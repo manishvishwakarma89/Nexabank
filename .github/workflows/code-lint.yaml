@@ -14,23 +14,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  lint:
-    name: Lint
+  lint-frontend:
+    name: Lint frontend (pages, components)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
 
-      - name: Install dependencies
-        run: npm ci
+      - run: npm ci
 
-      - name: Run ESLint
-        run: npm run lint
+      # Everything under app/ and components/ except the API routes
+      - name: Lint frontend
+        run: >
+          npx eslint app components
+          --ext .js,.jsx
+          --ignore-pattern "app/api/**"
+          --no-error-on-unmatched-pattern
+
+  lint-backend:
+    name: Lint backend (API routes, db, auth)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      # API routes plus server-side code (Mongoose models, JWT/auth helpers)
+      - name: Lint backend
+        run: >
+          npx eslint app/api lib models utils middleware.js
+          --ext .js,.jsx
+          --no-error-on-unmatched-pattern
