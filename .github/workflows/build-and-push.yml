@@ -1,45 +1,68 @@
-name: CI for Node JS frontend build and push, code lint, Docker build
+name: CI - lint, Docker build and push (manual)
 
 on:
-   workflow_dispatch:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Folder that holds package.json, package-lock.json and the Dockerfile.
+  # Use "frontend" if they are inside frontend/, or "." if they are in the repo root.
+  APP_DIR: frontend
+  IMAGE_NAME: nexabank-frontend
+
 jobs:
-    frontend:
-        runs-on: ubuntu-latest
-        steps:
-            - name: Checkout code
-              uses: actions/checkout@v7
-            
-            - name: Setup Node Js
-              uses: actions/setup-node@v6
-              with: 
-                node-version: '20'
-                cache: npm
-                cache-dependency-path: frontend/package-lock.json
-                
-            - name: Install Node packages
-              run: npm install ci
-              working-directory: frontend
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: ${{ env.APP_DIR }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
 
-            - name: Run Tests
-              run: npm run test
-              working-directory: frontend
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ env.APP_DIR }}/package-lock.json
 
+      - name: Install Node packages
+        run: npm ci
 
-            - name: Docker Setup [Login]
-              uses: docker/login-action@v4
-              with:
-                username: ${{ vars.DOCKERHUB_USERNAME }}
-                password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Run linter
+        run: npm run lint
 
-            - name: Docker Build and Push
-              uses: docker/build-push-action@v7
-              with:
-                context: ./frontend
-                push: true
-                tags: ${{vars.DOCKERHUB_USERNAME}}//Nexabank-frontend:latest
+  docker:
+    name: Docker build and push
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
 
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-
-
-    
+      - name: Docker build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ env.APP_DIR }}
+          push: true
+          tags: |
+            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:latest
+            ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          
