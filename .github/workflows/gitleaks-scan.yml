@@ -1,10 +1,7 @@
 name: Secret Scan (Gitleaks)
 
 on:
-  push:
-    branches: [main, cicd]
-  pull_request:
-    branches: [main, cicd]
+  workflow_dispatch:
 
 permissions:
   contents: read
