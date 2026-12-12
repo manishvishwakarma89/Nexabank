@@ -8,6 +8,8 @@
 [![Node.js](https://img.shields.io/badge/Node.js-20-339933.svg)](backend/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-7-47A248.svg)](docker-compose.yml)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](docker-compose.yml)
+<img width="1829" height="963" alt="Screenshot From 2026-12-11 16-14-07" src="https://github.com/user-attachments/assets/d07ee14d-bda0-4550-b8c0-4463a1125a0a" />
+<br>
 
 
 </div>
