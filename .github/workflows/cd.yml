@@ -11,10 +11,10 @@ jobs:
       - name: Code Checkout
         uses: actions/checkout@v4
 
-      - name: Write .env from secret
+      - name: Write .env.local from secret
         run: |
-          printf '%s\n' "$ENV_FILE" > .env
-          chmod 600 .env
+          printf '%s\n' "$ENV_FILE" > .env.local
+          chmod 600 .env.local
         env:
           ENV_FILE: ${{ secrets.ENV_FILE }}
 
