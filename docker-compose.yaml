@@ -4,6 +4,7 @@ services:
       context: .
       dockerfile: frontend/Dockerfile
     container_name: nexabank-app
+    image: manishvishwa801/nexabank-frontend:latest
     ports:
       - "3000:3000"
     env_file:
@@ -19,7 +20,7 @@ services:
     restart: unless-stopped
 
   mongo:
-    image: mongo:7
+    image: manishvishwa801/mongo:latest
     container_name: nexabank-mongo
     environment:
       MONGO_INITDB_DATABASE: nexabank
