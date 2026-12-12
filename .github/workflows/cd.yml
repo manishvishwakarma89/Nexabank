@@ -1,20 +1,14 @@
 name: CD
 
 on:
-  workflow_run:
-    workflows: ['ci']   # must match the `name:` field of the CI workflow, not its filename
-    types: [completed]
-    branches: [cicd]
+  workflow_call:
 
 jobs:
   deploy:
-    if: github.event.workflow_run.conclusion == 'success'
     runs-on: self-hosted
     steps:
       - name: Code Checkout
         uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
 
       - name: Copy example env to main env
         run: cp .env.local .env

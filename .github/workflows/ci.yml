@@ -1,4 +1,4 @@
-name: CI -Docker build and push
+name: CI - Docker build and push
 
 on:
   workflow_dispatch:
@@ -16,7 +16,6 @@ concurrency:
 
 env:
   IMAGE_NAME: nexabank-frontend
-  
 
 jobs:
   lint:
@@ -25,10 +24,10 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
@@ -40,28 +39,28 @@ jobs:
         run: npm run lint
 
   frontend:
-    name: frontend nexabank-image
+    name: Build frontend image
     needs: lint
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Checkout code
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@v3
 
       # Pull requests only build the image; they never push or use credentials
       - name: Log in to Docker Hub
         if: github.event_name != 'pull_request'
-        uses: docker/login-action@v4
+        uses: docker/login-action@v3
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Image tags and labels
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@v5
         with:
           images: ${{ vars.DOCKERHUB_USERNAME }}/${{ env.IMAGE_NAME }}
           tags: |
@@ -72,7 +71,7 @@ jobs:
       # frontend/Dockerfile copies package.json, next.config.js, frontend/app and backend/lib,
       # so the build context must be the repo root, not the frontend folder.
       - name: Docker build and push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@v6
         with:
           context: .
           file: ./frontend/Dockerfile
@@ -83,9 +82,9 @@ jobs:
           cache-to: type=gha,mode=max
 
   deploy:
-   needs: [frontend]
-   uses: ./.github/workflows/cd.yml
-   secrets: inherit
-   
-
-
+    name: Deploy
+    needs: [frontend]
+    # Deploy only real pushes to cicd, never pull requests
+    if: github.event_name == 'push' && github.ref_name == 'cicd'
+    uses: ./.github/workflows/cd.yml
+    secrets: inherit
