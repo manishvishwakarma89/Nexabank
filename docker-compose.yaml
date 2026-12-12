@@ -20,7 +20,7 @@ services:
     restart: unless-stopped
 
   mongo:
-    image: manishvishwa801/mongo:latest
+    image: mongo:7
     container_name: nexabank-mongo
     environment:
       MONGO_INITDB_DATABASE: nexabank
