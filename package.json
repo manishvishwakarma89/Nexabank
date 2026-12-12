@@ -19,8 +19,7 @@
   },
   "overrides": {
     "mongodb": "^7.9.0",
-    "postcss": "^8.5.23",
-    "bson": "^7.0.0"
+    "postcss": "^8.5.23"
   },
   
   "devDependencies": {
