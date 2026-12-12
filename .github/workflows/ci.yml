@@ -1,4 +1,4 @@
-name: CI - lint, Docker build and push
+name: CI -Docker build and push
 
 on:
   workflow_dispatch:
