@@ -6,4 +6,4 @@ jobs:
   test:
     runs-on: self-hosted
     steps:
-      - run: echo "runner works" && whoami && docker --version
+      - run: echo "runner works" && && docker --version
