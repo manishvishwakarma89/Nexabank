@@ -1,34 +1,31 @@
-# Goal: to deploy the built images from CI steps once the CI workflow is Succeed
-
 name: CD
+
 on:
-    workflow_run:
-        workflows: ['build-and-push']
-        types: ['completed']
-        branches:
-            - cicd
-    workflow_dispatch:
-                
+  workflow_run:
+    workflows: ['build-and-push']   # must match the `name:` field of the CI workflow, not its filename
+    types: [completed]
+    branches: [cicd]
+
 jobs:
-    deploy:
-        if: github.event.workflow_run.conclusion=='success'
-        runs-on: self-hosted
-        steps:
-            - name: Code Checkout
-              uses: actions/checkout@v7
+  deploy:
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: self-hosted
+    steps:
+      - name: Code Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
 
-            - name: Copy Example Env to main env
-              run: cp.env.local .env
-            - name: Docker Setup [Login]
-              uses: docker/login-action@v4
-              with:
-                username: $ {{vars.DOCKERHUB_USERNAME}}
-                password: $ {{secrets.DOCKERHUB_TOKEN}}
+      - name: Copy example env to main env
+        run: cp .env.local .env
 
-            - name: Deploy with docker compose
-              run: |
-                docker compose pull
-                docker compose up -d
+      - name: Docker login
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-            
-
+      - name: Deploy with docker compose
+        run: |
+          docker compose pull
+          docker compose up -d
