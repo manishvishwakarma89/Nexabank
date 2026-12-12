@@ -1,4 +1,4 @@
-name: Code linter (Node JS)
+name: CI for Node JS frontend build and push, code lint, Docker build
 
 on:
    workflow_dispatch:
