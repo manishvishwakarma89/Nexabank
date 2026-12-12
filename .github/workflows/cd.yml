@@ -3,13 +3,14 @@
 name: CD
 on:
     workflow_run:
-        workflows: ['CI']
+        workflows: ['build-and-push']
         types: ['completed']
         branches:
-            - 'cicd'
+            - cicd
 
 jobs:
     deploy:
+        if: github.event.workflow_run.conclusion=='success'
         runs-on: self-hosted
         steps:
             - name: Code Checkout
@@ -27,6 +28,6 @@ jobs:
               run: |
                 docker compose pull
                 docker compose up -d
-                
+
             
 
