@@ -1,4 +1,4 @@
-name: CI - lint, Docker build and push
+name: CI -Docker build and push
 
 on:
   workflow_dispatch:
@@ -39,7 +39,7 @@ jobs:
       - name: Run linter
         run: npm run lint
 
-  docker:
+  frontend:
     name: frontend nexabank-image
     needs: lint
     runs-on: ubuntu-latest
@@ -81,3 +81,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  deploy:
+   needs: [frontend]
+   uses: ./.github/workflows/cd.yml
+   secrets: inherit
+   
+
+
