@@ -2,7 +2,7 @@ name: CD
 
 on:
   workflow_run:
-    workflows: ['build-and-push']   # must match the `name:` field of the CI workflow, not its filename
+    workflows: ['ci']   # must match the `name:` field of the CI workflow, not its filename
     types: [completed]
     branches: [cicd]
 
