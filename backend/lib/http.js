@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { connectDB } from "./mongodb";
 import { HttpError, verifyToken } from "./auth";
-import User from "@/models/User";
+import User from "./models/User.js";
 
 const json = (data, status = 200) => NextResponse.json(data, { status });
 
