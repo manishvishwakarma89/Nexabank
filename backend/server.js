@@ -1,4 +1,5 @@
 // NexaBank backend — Express API with MongoDB persistence and Redis cache-aside.
+// Serves the /api/* contract consumed by the frontend (frontend/lib/api.js).
 // Entry point referenced by backend/Dockerfile: CMD ["node", "server.js"]
 
 import express from "express";
@@ -23,10 +24,22 @@ dotenv.config();
 
 const PORT = process.env.PORT || 5000;
 const CACHE_TTL = parseInt(process.env.CACHE_TTL || "60", 10);
+const LOAN = { apr: 12, terms: [6, 12, 24, 36], min: 100, max: 50000, maxActive: 3 };
+const emi = (p, n, apr = LOAN.apr) => {
+  const r = apr / 1200;
+  return Math.round(((p * r) / (1 - Math.pow(1 + r, -n))) * 100) / 100;
+};
 
 const app = express();
 app.use(cors());
 app.use(express.json());
+
+const TX_GROUPS = {
+  deposit: ["deposit"], withdraw: ["withdraw"], transfer: ["transfer_in", "transfer_out"],
+  payment: ["payment"], savings: ["savings_deposit", "savings_withdraw"],
+  loan: ["loan_disbursed", "loan_repayment"],
+};
+const INFLOW = ["deposit", "transfer_in", "savings_withdraw", "loan_disbursed"];
 
 // ---------- Auth middleware ----------
 function authenticate(req, res, next) {
@@ -68,80 +81,64 @@ app.get("/health", async (_req, res) => {
 });
 
 // ---------- Auth ----------
-app.post("/auth/register", async (req, res, next) => {
+app.post("/api/register", async (req, res, next) => {
   try {
-    const { username, email, password, fullName } = req.body || {};
-    if (!username || !password) throw new HttpError(400, "Username and password are required");
-    if (password.length < 6) throw new HttpError(400, "Password must be at least 6 characters");
+    const fullName = String(req.body.fullName || "").trim();
+    const email = String(req.body.email || "").trim().toLowerCase();
+    const username = String(req.body.username || "").trim().toLowerCase();
+    const password = String(req.body.password || "");
 
-    const existing = await User.findOne({ $or: [{ username }, { email }] });
-    if (existing) throw new HttpError(409, "Username or email already taken");
+    if (fullName.length < 2) throw new HttpError(400, "Enter your full name");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, "Enter a valid email address");
+    if (!/^[a-z0-9_]{3,20}$/.test(username)) throw new HttpError(400, "Username must be 3–20 letters, numbers or underscores");
+    if (password.length < 8) throw new HttpError(400, "Password must be at least 8 characters");
+    if (await User.exists({ username })) throw new HttpError(409, "Username already taken");
+    if (await User.exists({ email })) throw new HttpError(409, "Email already registered");
 
-    const passwordHash = await bcrypt.hash(password, 10);
-
-    let accountId;
-    const counter = await Counter.findByIdAndUpdate(
-      { _id: "accountId" },
-      { $inc: { seq: 1 } },
-      { new: true, upsert: true }
+    const counter = await Counter.findOneAndUpdate(
+      { _id: "account" }, { $inc: { seq: 1 } }, { upsert: true, new: true }
     );
-    accountId = counter.seq;
-
-    const user = await User.create({
-      username: username.toLowerCase().trim(),
-      email: email ? email.toLowerCase().trim() : undefined,
-      password: passwordHash,
-      fullName: fullName ? fullName.trim() : undefined,
-      accountId,
-      balance: 0,
+    await User.create({
+      fullName, email, username,
+      password: await bcrypt.hash(password, 10),
+      accountId: counter.seq,
     });
-
-    const token = signToken(user);
-    res.status(201).json({
-      token,
-      user: { id: user._id, username: user.username, accountId: user.accountId, balance: user.balance },
-    });
+    res.json({ message: "Registration successful" });
   } catch (e) {
     next(e);
   }
 });
 
-app.post("/auth/login", async (req, res, next) => {
+app.post("/api/login", async (req, res, next) => {
   try {
-    const { username, password } = req.body || {};
-    if (!username || !password) throw new HttpError(400, "Username and password are required");
-
-    const user = await User.findOne({ username: username.toLowerCase().trim() });
-    if (!user) throw new HttpError(401, "Invalid credentials");
-
-    const ok = await bcrypt.compare(password, user.password);
-    if (!ok) throw new HttpError(401, "Invalid credentials");
-
-    const token = signToken(user);
-    res.json({
-      token,
-      user: { id: user._id, username: user.username, accountId: user.accountId, balance: user.balance },
+    const user = await User.findOne({
+      username: String(req.body.username || "").trim().toLowerCase(),
     });
+    const ok = user && (await bcrypt.compare(String(req.body.password || ""), user.password));
+    if (!ok) throw new HttpError(401, "Invalid username or password");
+    res.json({ access_token: signToken(user) });
   } catch (e) {
     next(e);
   }
 });
 
-// ---------- Accounts / balance ----------
-app.get("/account", authenticate, async (req, res, next) => {
+// ---------- Account / balance ----------
+app.get("/api/balance", authenticate, async (req, res, next) => {
   try {
-    const key = `account:${req.userId}`;
+    const key = `balance:${req.userId}`;
     const cached = await cacheGet(key);
     if (cached) return res.set("X-Cache", "HIT").json(cached);
 
-    const user = await User.findById(req.userId).select("-password");
+    const user = await User.findById(req.userId);
     if (!user) throw new HttpError(404, "Account not found");
 
     const payload = {
-      id: user._id,
       username: user.username,
-      accountId: user.accountId,
+      fullName: user.fullName,
+      email: user.email,
+      account_id: user.accountId,
       balance: user.balance,
+      account_type: "Savings account",
     };
     await cacheSet(key, payload, CACHE_TTL);
     res.set("X-Cache", "MISS").json(payload);
@@ -150,27 +147,105 @@ app.get("/account", authenticate, async (req, res, next) => {
   }
 });
 
-app.post("/account/deposit", authenticate, async (req, res, next) => {
+app.get("/api/accounts", authenticate, async (req, res, next) => {
   try {
-    const { amount } = req.body || {};
-    const n = Number(amount);
-    if (!Number.isFinite(n) || n <= 0) throw new HttpError(400, "Enter a valid amount");
+    const key = `accounts:${req.userId}`;
+    const cached = await cacheGet(key);
+    if (cached) return res.set("X-Cache", "HIT").json(cached);
 
-    const user = await credit(req.userId, n);
-    await record(user._id, "deposit", n);
-    await cacheDel(`account:${req.userId}`);
+    const [user, goals, loans] = await Promise.all([
+      User.findById(req.userId),
+      SavingsGoal.find({ user: req.userId }).lean(),
+      Loan.find({ user: req.userId, status: "active" }).lean(),
+    ]);
+    if (!user) throw new HttpError(404, "Account not found");
+
+    const sum = (arr, k) => arr.reduce((a, x) => a + (x[k] || 0), 0);
+    const savings = sum(goals, "saved");
+    const debt = sum(loans, "remaining");
+    const payload = {
+      profile: {
+        fullName: user.fullName, username: user.username, email: user.email,
+        accountId: user.accountId, createdAt: user.createdAt,
+      },
+      main: user.balance, savings, debt,
+      netWorth: user.balance + savings - debt,
+      goals: goals.length, loans: loans.length,
+    };
+    await cacheSet(key, payload, CACHE_TTL);
+    res.set("X-Cache", "MISS").json(payload);
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.post("/api/deposit", authenticate, async (req, res, next) => {
+  try {
+    const amount = parseAmount(req.body.amount);
+    const user = await credit(req.userId, amount);
+    await record(user._id, "deposit", amount);
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`);
     res.json({ balance: user.balance });
   } catch (e) {
     next(e);
   }
 });
 
-app.post("/account/withdraw", authenticate, async (req, res, next) => {
+app.post("/api/withdraw", authenticate, async (req, res, next) => {
   try {
-    const { amount } = req.body || {};
-    const user = await debit(req.userId, Number(amount), "Insufficient funds");
-    await record(user._id, "withdraw", Number(amount));
-    await cacheDel(`account:${req.userId}`);
+    const amount = parseAmount(req.body.amount);
+    const user = await debit(req.userId, amount, "Insufficient funds");
+    await record(user._id, "withdraw", amount);
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`);
+    res.json({ balance: user.balance });
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.post("/api/transfer", authenticate, async (req, res, next) => {
+  try {
+    const amount = parseAmount(req.body.amount);
+    const to = String(req.body.recipient || "").trim().toLowerCase();
+    if (!to) throw new HttpError(400, "Enter a recipient username");
+    if (to === (await User.findById(req.userId)).username) throw new HttpError(400, "You can't transfer to yourself");
+
+    const recipient = await User.findOne({ username: to });
+    if (!recipient) throw new HttpError(404, "Recipient not found");
+
+    const sender = await User.findOneAndUpdate(
+      { _id: req.userId, balance: { $gte: amount } },
+      { $inc: { balance: -amount } }, { new: true }
+    );
+    if (!sender) throw new HttpError(400, "Insufficient funds");
+
+    try {
+      await User.updateOne({ _id: recipient._id }, { $inc: { balance: amount } });
+    } catch (e) {
+      await User.updateOne({ _id: req.userId }, { $inc: { balance: amount } });
+      throw e;
+    }
+    await Transaction.insertMany([
+      { user: req.userId, type: "transfer_out", amount, counterparty: recipient.username },
+      { user: recipient._id, type: "transfer_in", amount, counterparty: sender.username },
+    ]);
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`);
+    res.json({ balance: sender.balance });
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.post("/api/payments", authenticate, async (req, res, next) => {
+  try {
+    const BILLERS = ["Electricity", "Water", "Gas", "Internet", "Mobile", "Rent", "Insurance"];
+    const amount = parseAmount(req.body.amount);
+    const reference = String(req.body.reference || "").trim();
+    if (!BILLERS.includes(req.body.biller)) throw new HttpError(400, "Choose a biller");
+    if (reference.length < 3 || reference.length > 30) throw new HttpError(400, "Enter the account or reference number (3–30 characters)");
+    const user = await debit(req.userId, amount, "Insufficient funds");
+    await record(req.userId, "payment", amount, { counterparty: req.body.biller, note: reference });
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`);
     res.json({ balance: user.balance });
   } catch (e) {
     next(e);
@@ -178,119 +253,234 @@ app.post("/account/withdraw", authenticate, async (req, res, next) => {
 });
 
 // ---------- Transactions ----------
-app.get("/transactions", authenticate, async (req, res, next) => {
+app.get("/api/transactions", authenticate, async (req, res, next) => {
   try {
-    const key = `transactions:${req.userId}`;
-    const cached = await cacheGet(key);
-    if (cached) return res.set("X-Cache", "HIT").json(cached);
+    const { type, q, page: pageQuery } = req.query;
+    const limit = 10;
+    const page = Math.max(1, parseInt(String(pageQuery || "1")) || 1);
+    const filter = { user: req.userId };
+    if (TX_GROUPS[type]) filter.type = { $in: TX_GROUPS[type] };
+    if (q) {
+      const safe = String(q).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      filter.counterparty = new RegExp(safe, "i");
+    }
 
-    const txs = await Transaction.find({ user: req.userId }).sort({ createdAt: -1 }).limit(50).lean();
-    await cacheSet(key, txs, CACHE_TTL);
-    res.set("X-Cache", "MISS").json(txs);
+    const [items, total, sums] = await Promise.all([
+      Transaction.find(filter).sort({ createdAt: -1 })
+        .skip((page - 1) * limit).limit(limit).lean(),
+      Transaction.countDocuments(filter),
+      Transaction.aggregate([
+        { $match: { user: req.userId } },
+        { $group: { _id: "$type", total: { $sum: "$amount" } } },
+      ]),
+    ]);
+    let moneyIn = 0, moneyOut = 0;
+    sums.forEach((s) => (INFLOW.includes(s._id) ? (moneyIn += s.total) : (moneyOut += s.total)));
+
+    const payload = {
+      items, total, page, pages: Math.max(1, Math.ceil(total / limit)),
+      summary: { in: moneyIn, out: moneyOut },
+    };
+    res.json(payload);
   } catch (e) {
     next(e);
   }
 });
 
 // ---------- Loans ----------
-app.get("/loans", authenticate, async (_req, res) => {
-  const loans = await Loan.find({ user: _req.userId }).sort({ createdAt: -1 }).lean();
-  res.json(loans);
-});
-
-app.post("/loans", authenticate, async (req, res, next) => {
+app.get("/api/loans", authenticate, async (req, res, next) => {
   try {
-    const { principal, termMonths, apr } = req.body || {};
-    const p = Number(principal);
-    const n = Number(termMonths);
-    const rate = Number(apr) || 12;
-    if (!Number.isFinite(p) || p <= 0) throw new HttpError(400, "Enter a valid principal");
-    if (![6, 12, 24, 36].includes(n)) throw new HttpError(400, "Invalid loan term");
+    const key = `loans:${req.userId}`;
+    const cached = await cacheGet(key);
+    if (cached) return res.set("X-Cache", "HIT").json(cached);
 
-    const r = rate / 1200;
-    const emi = Math.round(((p * r) / (1 - Math.pow(1 + r, -n))) * 100) / 100;
-    const totalPayable = Math.round(emi * n * 100) / 100;
-
-    const loan = await Loan.create({
-      user: req.userId,
-      principal: p,
-      termMonths: n,
-      apr: rate,
-      emi,
-      totalPayable,
-      remaining: totalPayable,
-      status: "active",
-    });
-    await record(req.userId, "loan_disbursed", p);
-    res.status(201).json(loan);
+    const loans = await Loan.find({ user: req.userId }).sort({ createdAt: -1 }).lean();
+    const outstanding = loans.filter((l) => l.status === "active")
+      .reduce((a, l) => a + l.remaining, 0);
+    const payload = { loans, outstanding };
+    await cacheSet(key, payload, CACHE_TTL);
+    res.set("X-Cache", "MISS").json(payload);
   } catch (e) {
     next(e);
   }
 });
 
-app.post("/loans/:id/repay", authenticate, async (req, res, next) => {
+app.post("/api/loans", authenticate, async (req, res, next) => {
   try {
-    const { amount } = req.body || {};
-    const loan = await Loan.findById(req.params.id);
-    if (!loan) throw new HttpError(404, "Loan not found");
-    if (loan.user.toString() !== req.userId) throw new HttpError(403, "Not your loan");
-    if (loan.status !== "active") throw new HttpError(400, "Loan already repaid");
+    const principal = parseAmount(req.body.amount);
+    const term = Number(req.body.termMonths);
+    if (principal < LOAN.min || principal > LOAN.max)
+      throw new HttpError(400, `Loan amount must be between $${LOAN.min} and $${LOAN.max}`);
+    if (!LOAN.terms.includes(term)) throw new HttpError(400, "Choose a valid loan term");
+    if ((await Loan.countDocuments({ user: req.userId, status: "active" })) >= LOAN.maxActive)
+      throw new HttpError(400, `You can have up to ${LOAN.maxActive} active loans`);
 
-    const n = Number(amount);
-    if (!Number.isFinite(n) || n <= 0) throw new HttpError(400, "Enter a valid amount");
+    const monthly = emi(principal, term);
+    const total = Math.round(monthly * term * 100) / 100;
+    const loan = await Loan.create({
+      user: req.userId, principal, termMonths: term, apr: LOAN.apr,
+      emi: monthly, totalPayable: total, remaining: total,
+    });
+    const updated = await credit(req.userId, principal);
+    await record(req.userId, "loan_disbursed", principal, { counterparty: `${term}-month loan` });
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`, `loans:${req.userId}`);
+    res.json({ loan, balance: updated.balance });
+  } catch (e) {
+    next(e);
+  }
+});
 
-    const user = await debit(req.userId, n, "Insufficient funds");
-    loan.remaining = Math.max(0, loan.remaining - n);
-    if (loan.remaining === 0) loan.status = "paid";
-    await loan.save();
-    await record(req.userId, "loan_repayment", n);
-    await cacheDel(`account:${req.userId}`);
-    res.json({ remaining: loan.remaining, status: loan.status, balance: user.balance });
+app.post("/api/loans/:id", authenticate, async (req, res, next) => {
+  try {
+    const loan = await Loan.findOne({ _id: req.params.id, user: req.userId, status: "active" });
+    if (!loan) throw new HttpError(404, "Active loan not found");
+    const amount = Math.min(
+      req.body.amount ? parseAmount(req.body.amount) : loan.emi,
+      loan.remaining,
+    );
+
+    await debit(req.userId, amount);
+    const updated = await Loan.findOneAndUpdate(
+      { _id: loan._id, remaining: { $gte: amount } },
+      { $inc: { remaining: -amount } }, { new: true }
+    );
+    if (!updated) {
+      await credit(req.userId, amount);
+      throw new HttpError(409, "Loan changed, please try again");
+    }
+    if (updated.remaining < 0.005) {
+      updated.remaining = 0;
+      updated.status = "paid";
+      await updated.save();
+    }
+    await record(req.userId, "loan_repayment", amount, { counterparty: `$${loan.principal} loan` });
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`, `loans:${req.userId}`);
+    res.json({ remaining: updated.remaining, status: updated.status });
   } catch (e) {
     next(e);
   }
 });
 
 // ---------- Savings goals ----------
-app.get("/savings", authenticate, async (_req, res) => {
-  const goals = await SavingsGoal.find({ user: _req.userId }).sort({ createdAt: -1 }).lean();
-  res.json(goals);
-});
-
-app.post("/savings", authenticate, async (req, res, next) => {
+app.get("/api/savings", authenticate, async (req, res, next) => {
   try {
-    const { name, target } = req.body || {};
-    if (!name || !target) throw new HttpError(400, "Name and target are required");
-    const t = Number(target);
-    if (!Number.isFinite(t) || t < 1) throw new HttpError(400, "Enter a valid target");
+    const key = `savings:${req.userId}`;
+    const cached = await cacheGet(key);
+    if (cached) return res.set("X-Cache", "HIT").json(cached);
 
-    const goal = await SavingsGoal.create({ user: req.userId, name: name.trim(), target: t });
-    res.status(201).json(goal);
+    const goals = await SavingsGoal.find({ user: req.userId }).sort({ createdAt: 1 }).lean();
+    const payload = {
+      goals,
+      total: goals.reduce((a, g) => a + g.saved, 0),
+    };
+    await cacheSet(key, payload, CACHE_TTL);
+    res.set("X-Cache", "MISS").json(payload);
   } catch (e) {
     next(e);
   }
 });
 
-app.post("/savings/:id/deposit", authenticate, async (req, res, next) => {
+app.post("/api/savings", authenticate, async (req, res, next) => {
   try {
-    const { amount } = req.body || {};
-    const n = Number(amount);
-    if (!Number.isFinite(n) || n <= 0) throw new HttpError(400, "Enter a valid amount");
-
-    const goal = await SavingsGoal.findById(req.params.id);
-    if (!goal) throw new HttpError(404, "Savings goal not found");
-    if (goal.user.toString() !== req.userId) throw new HttpError(403, "Not your goal");
-
-    const user = await debit(req.userId, n, "Insufficient funds");
-    goal.saved = Math.min(goal.target, goal.saved + n);
-    await goal.save();
-    await record(req.userId, "savings_deposit", n, { goal: goal._id });
-    await cacheDel(`account:${req.userId}`);
-    res.json({ saved: goal.saved, target: goal.target, balance: user.balance });
+    const name = String(req.body.name || "").trim();
+    if (!name || name.length > 40) throw new HttpError(400, "Give your goal a name (up to 40 characters)");
+    if ((await SavingsGoal.countDocuments({ user: req.userId })) >= 20)
+      throw new HttpError(400, "You can have up to 20 goals");
+    const goal = await SavingsGoal.create({
+      user: req.userId, name, target: parseAmount(req.body.target),
+    });
+    res.json({ goal });
   } catch (e) {
     next(e);
   }
 });
+
+app.post("/api/savings/:id", authenticate, async (req, res, next) => {
+  try {
+    const amount = parseAmount(req.body.amount);
+    const goal = await SavingsGoal.findOne({ _id: req.params.id, user: req.userId });
+    if (!goal) throw new HttpError(404, "Goal not found");
+
+    if (req.body.action === "deposit") {
+      await debit(req.userId, amount);
+      await SavingsGoal.updateOne({ _id: goal._id }, { $inc: { saved: amount } });
+      await record(req.userId, "savings_deposit", amount, { counterparty: goal.name });
+    } else if (req.body.action === "withdraw") {
+      const g = await SavingsGoal.findOneAndUpdate(
+        { _id: goal._id, saved: { $gte: amount } }, { $inc: { saved: -amount } }
+      );
+      if (!g) throw new HttpError(400, "Not enough saved in this goal");
+      await credit(req.userId, amount);
+      await record(req.userId, "savings_withdraw", amount, { counterparty: goal.name });
+    } else {
+      throw new HttpError(400, "Unknown action");
+    }
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`, `savings:${req.userId}`);
+    res.json({ ok: true });
+  } catch (e) {
+    next(e);
+  }
+});
+
+app.delete("/api/savings/:id", authenticate, async (req, res, next) => {
+  try {
+    const goal = await SavingsGoal.findOneAndDelete({ _id: req.params.id, user: req.userId });
+    if (!goal) throw new HttpError(404, "Goal not found");
+    if (goal.saved > 0) {
+      await credit(req.userId, goal.saved);
+      await record(req.userId, "savings_withdraw", goal.saved, { counterparty: goal.name });
+    }
+    await cacheDel(`balance:${req.userId}`, `accounts:${req.userId}`, `savings:${req.userId}`);
+    res.json({ ok: true });
+  } catch (e) {
+    next(e);
+  }
+});
+
+// ---------- Chat ----------
+app.post("/api/chat", authenticate, async (req, res, next) => {
+  try {
+    const usd = (n) => `$${n.toFixed(2)}`;
+    const msg = String(req.body.message || "").toLowerCase();
+    const user = await User.findById(req.userId);
+    let reply;
+
+    if (/saving|goal/.test(msg)) {
+      const goals = await SavingsGoal.find({ user: req.userId });
+      reply = goals.length
+        ? `You've saved ${usd(goals.reduce((a, g) => a + g.saved, 0))} across ${goals.length} goal(s):\n` +
+          goals.map((g) => `• ${g.name}: ${usd(g.saved)} of ${usd(g.target)}`).join("\n")
+        : "You don't have any savings goals yet. Create one on the Savings page.";
+    } else if (/loan|owe|debt/.test(msg)) {
+      const loans = await Loan.find({ user: req.userId, status: "active" });
+      reply = loans.length
+        ? `You owe ${usd(loans.reduce((a, l) => a + l.remaining, 0))} across ${loans.length} active loan(s). Next instalments: ${loans.map((l) => usd(l.emi)).join(", ")}.`
+        : "You have no active loans.";
+    } else if (/balance|how much/.test(msg)) {
+      reply = `Your current balance is ${usd(user.balance)}.`;
+    } else if (/transaction|activity|history|recent/.test(msg)) {
+      const tx = await Transaction.find({ user: req.userId }).sort({ createdAt: -1 }).limit(5);
+      reply = tx.length
+        ? "Your latest transactions:\n" + tx.map((t) =>
+            `• ${t.type.replace("_", " ")} ${usd(t.amount)}${t.counterparty ? ` (${t.counterparty})` : ""}`
+          ).join("\n")
+        : "You have no transactions yet.";
+    } else if (/account (id|number)/.test(msg)) {
+      reply = `Your account ID is #${user.accountId}.`;
+    } else {
+      reply = "I can help with your balance, transactions, savings, loans and account ID. Try “show my savings”.";
+    }
+    res.json({ reply });
+  } catch (e) {
+    next(e);
+  }
+});
+
+function parseAmount(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) throw new HttpError(400, "Enter a valid amount");
+  return Math.round(n * 100) / 100;
+}
 
 // ---------- Startup / shutdown ----------
 let server;
