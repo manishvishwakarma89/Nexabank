@@ -37,9 +37,6 @@ spec:
             limits:
               memory: "512Mi"
               cpu: "500m"
-          volumeMounts:
-            - name: mongo-storage
-              mountPath: /var/lib/mongo
           readinessProbe:
             exec:
               command: ["mongosh", "--eval", "db.adminCommand('ping')"]
@@ -51,7 +48,3 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 10
             failureThreshold: 5
-      volumes:
-        - name: mongo-storage
-          persistentVolumeClaim:
-            claimName: mongo-pvc
