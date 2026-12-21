@@ -11,7 +11,7 @@ services:
     environment:
       NODE_ENV: production
       NEXT_PUBLIC_API_URL: http://localhost:5000
-      MONGODB_URI: mongodb://mongo:27017/nexabank
+      MONGODB_URI: mongodb://nexabank:${MONGO_PASSWORD:-changeme}@mongo:27017/nexabank?authSource=admin
     depends_on:
       backend:
         condition: service_started
