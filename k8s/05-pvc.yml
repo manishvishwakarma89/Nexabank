@@ -1,10 +1,10 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: nexabankapp-pvc
+  name: mongo-pvc
   namespace: nexabankapp
 spec:
-  storageClassName: gp3
+  storageClassName: manual
   accessModes:
     - ReadWriteOnce
   resources:
