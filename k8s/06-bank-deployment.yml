@@ -4,7 +4,7 @@ metadata:
   name: nexabankapp-deployment
   namespace: nexabankapp
 spec:
-  replicas: 4
+  replicas: 1
   selector:
     matchLabels:
       app: nexabankapp
@@ -27,7 +27,7 @@ spec:
       containers:
         - name: bankapp
           image: manishvishwa801/nexabank-backend:latest
-          imagePullPolicy: Always
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5000
           envFrom:
