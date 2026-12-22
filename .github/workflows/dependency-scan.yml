@@ -1,0 +1,41 @@
+name: Dependency check
+
+on:
+  push:
+    branches: [main, cicd]
+  pull_request:
+    branches: [main, cicd]
+  schedule:
+    # Weekly, Monday 03:00 UTC: new CVEs appear even when your code doesn't change
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  npm-audit:
+    name: npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Verify lockfile installs cleanly
+        run: npm ci
+
+      # Fails on high/critical vulnerabilities in packages that ship to production
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      # Informational only: shows dev-tool issues without failing the build
+      - name: Audit dev dependencies (informational)
+        run: npm audit --audit-level=high || true

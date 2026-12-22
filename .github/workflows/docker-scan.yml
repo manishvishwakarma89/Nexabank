@@ -1,0 +1,32 @@
+name: Dockerfile Lint (Hadolint)
+
+on:
+  workflow_call:
+    inputs:
+      dockerfile:
+        description: "Path to the Dockerfile"
+        required: false
+        type: string
+        default: "./Dockerfile"
+      failure-threshold:
+        description: "Minimum severity to fail the build (error, warning, info, style)"
+        required: false
+        type: string
+        default: "warning"
+
+permissions:
+  contents: read
+
+jobs:
+  hadolint:
+    name: Hadolint Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: ${{ inputs.dockerfile }}
+          failure-threshold: ${{ inputs.failure-threshold }}
+
