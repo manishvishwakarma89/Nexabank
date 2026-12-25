@@ -17,6 +17,9 @@ CVE-2024-22018
 CVE-2024-22019
 CVE-2024-22020
 CVE-2025-45902
+CVE-2026-23950
+CVE-2026-24842
+CVE-2026-26960
 
 # Generic base-image noise accepted at the image level
 GHSA-*.json
