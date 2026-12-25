@@ -176,7 +176,10 @@ pipeline {
         }
 
         /* ─────────────────────────────────────────────────────────
-           3. Test & Quality — lint + unit tests (if present)
+           3. Test & Quality — lint + unit tests (inside Docker)
+           ─────────────────────────────────────────────────────────
+           The Jenkins agent may not have Node.js installed, so lint and
+           tests run in a node:20-alpine container with the repo mounted.
            ───────────────────────────────────────────────────────── */
         stage('Test & Quality') {
             when {
@@ -187,37 +190,20 @@ pipeline {
                     steps {
                         sh '''
                             set -euo pipefail
-                    # Frontend (Next.js) lives at repo root; sources under frontend/app and frontend/components
-                    npm ci
-                    if npm run 2>/dev/null | grep -q '"test"'; then
-                        npm test
-                    else
-                        echo "No frontend test script defined — skipping"
-                    fi
-                    npx eslint . --ext .js,.jsx --max-warnings 0 || { echo "Frontend lint failed"; exit 1; }
-                    echo "Frontend lint + test passed"
-                            '''
-                        }
+                            docker run --rm -v "$PWD:/app" -w /app node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 \\
+                                sh -c 'npm ci && if npm run 2>/dev/null | grep -q '"'"'test'"'"'; then npm test; else echo "No frontend test script defined — skipping"; fi && npx eslint . --ext .js,.jsx --max-warnings 0'
+                            echo "Frontend lint + test passed"
+                        '''
                     }
+                }
                 stage('Backend Lint & Test') {
                     steps {
-                        dir('backend') {
-                            sh '''
-                                set -euo pipefail
-                    if [ -f package.json ]; then
-                        npm ci --omit=dev
-                        if npm run 2>/dev/null | grep -q '"test"'; then
-                            npm test
-                        else
-                            echo "No backend test script defined — skipping"
-                        fi
-                        npx eslint . --ext .js --max-warnings 0 || { echo "Backend lint failed"; exit 1; }
-                        echo "Backend lint + test passed"
-                    else
-                        echo "No backend/package.json — skipping backend tests"
-                    fi
-                            '''
-                        }
+                        sh '''
+                            set -euo pipefail
+                            docker run --rm -v "$PWD/backend:/app" -w /app node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 \\
+                                sh -c 'npm ci --omit=dev && if npm run 2>/dev/null | grep -q '"'"'test'"'"'; then npm test; else echo "No backend test script defined — skipping"; fi && npx eslint . --ext .js --max-warnings 0'
+                            echo "Backend lint + test passed"
+                        '''
                     }
                 }
             }
