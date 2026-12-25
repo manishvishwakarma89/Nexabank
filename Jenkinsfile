@@ -41,6 +41,12 @@ pipeline {
         FRONTEND_MANIFEST  = "${K8S_DIR}/bankapp-frontend-deploy.yml"
         BACKEND_MANIFEST   = "${K8S_DIR}/06-bank-deployment.yml"
         GIT_REMOTE         = "github.com/manishvishwakarma89/Nexabank.git"
+
+        // ── Frontend build-time config ─────────────────────────────────────
+        // NEXT_PUBLIC_API_URL is baked into the Next.js build via Docker ARG.
+        // Must point the browser at the backend exposed by Envoy Gateway.
+        // TODO: prefer a Jenkins parameter / Terraform output instead of a hardcoded IP.
+        NEXT_PUBLIC_API_URL = 'https://52.27.60.240.nip.io'
     }
 
     options {

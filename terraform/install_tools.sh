@@ -32,8 +32,12 @@ sudo apt update
 sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 sudo systemctl enable --now docker
 
-sudo usermod -aG docker $USER
-newgrp docker
+# Jenkins runs as the `jenkins` OS user. Add it to the docker group so it can
+# talk to /var/run/docker.sock, then restart Jenkins so it picks up the new
+# group membership. (user_data runs as root, so $USER would be root here —
+# we must name `jenkins` explicitly.)
+sudo usermod -aG docker jenkins
+sudo systemctl restart jenkins
 
 # Install dependencies and Trivy
 sudo apt update
@@ -62,4 +66,14 @@ curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stabl
 sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
 rm kubectl
 kubectl version --client
+
+# Swap file (4 GiB) so Jenkins + docker builds + Trivy don't OOM-kill on a
+# 4 GiB t2.medium agent. Only create if not already present.
+if [ ! -f /swapfile ]; then
+  sudo fallocate -l 4G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=4096
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile
+  sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+fi
 
