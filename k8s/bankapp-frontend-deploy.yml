@@ -37,7 +37,7 @@ spec:
       containers:
         - name: frontend
           # ⚠️  Pinned to an immutable tag by CI (update-k8s stage). Never run :latest in prod.
-          image: manishvishwa801/nexabank-frontend:8-1b8c744
+          image: manishvishwa801/nexabank-frontend:9-4d95081
           imagePullPolicy: IfNotPresent
           envFrom:
             - configMapRef:
