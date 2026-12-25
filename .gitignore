@@ -43,4 +43,9 @@ next-env.d.ts
 .terraform/
 *.tfstate
 *.tfstate.backup
-terra-josh
+terra-joshcached-api/node_modules/
+cached-api/dist/
+cached-api/build/
+cached-api/.env*
+cached-api/*.pem
+cached-api/*.key

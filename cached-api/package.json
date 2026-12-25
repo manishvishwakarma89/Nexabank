@@ -1,0 +1,13 @@
+{
+  "name": "cached-api",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "mongoose": "^8.5.1",
+    "redis": "^4.7.0"
+  }
+}
