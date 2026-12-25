@@ -8,7 +8,7 @@
  *           (Argo CD can reconcile the manifests; kubectl apply is the fallback).
  *
  * Prerequisites (Jenkins → Manage Jenkins → Credentials, scoped to this job):
- *   1. docker-hub-credentials  (Username with password: DockerHub user + token)
+ *   1. dockerhub-credentials  (Username with password: DockerHub user + token)
  *   2. aws-credentials         (Username with password: AWS access key ID + secret)
  *   3. github-credentials      (Username with password: GitHub user + PAT)
  *   4. slack-credentials       (optional, Username with password: token)  -> notifications
@@ -286,7 +286,7 @@ pipeline {
         stage('Push Images') {
             steps {
                 /* ── Docker Hub ── */
-                withCredentials([usernamePassword(credentialsId: 'docker-hub-credentials',
+                withCredentials([usernamePassword(credentialsId: 'dockerhub-credentials',
                                                   usernameVariable: 'DOCKER_USER',
                                                   passwordVariable: 'DOCKER_PASS')]) {
                     sh '''
