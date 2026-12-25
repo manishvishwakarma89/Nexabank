@@ -369,7 +369,7 @@ pipeline {
                             git add ${K8S_DIR}
                             git commit -m "ci: update images to ${IMAGE_TAG} [skip ci]"
                             git push https://${GIT_USER}:${GIT_TOKEN}@${GIT_REMOTE} HEAD:${BRANCH_NAME:-main}
-                            echo "✅ Manifests updated and pushed to ${env.BRANCH_NAME ?: 'main'}"
+                            echo "✅ Manifests updated and pushed to ${BRANCH_NAME:-main}"
                         fi
                     '''
                 }
@@ -384,16 +384,14 @@ pipeline {
                 expression { return params.AUTO_DEPLOY }
             }
             steps {
-                withCredentials([usernamePassword(credentialsId: 'aws-credentials',
-                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
-                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                withCredentials([fileCredentials(credentialsId: 'aws-credentials',
+                                                 variable: 'AWS_CREDENTIALS_FILE')]) {
                     sh '''
                         set -euo pipefail
                         mkdir -p ~/.aws
-                        printf '[default]\nregion = %s\noutput = json\n' "${AWS_REGION}" > ~/.aws/config
-                        printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n' \\
-                            "${AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY}" > ~/.aws/credentials
+                        cp "${AWS_CREDENTIALS_FILE}" ~/.aws/credentials
                         chmod 600 ~/.aws/credentials
+                        printf '[default]\nregion = %s\noutput = json\n' "${AWS_REGION}" > ~/.aws/config
 
                         aws eks update-kubeconfig --region "${AWS_REGION}" --name "${CLUSTER_NAME}"
 
