@@ -3,8 +3,8 @@
 # These vulnerabilities are in the upstream base image and are remediated by
 # rebuilding from a patched base image, not by changing our application.
 #
-# Format: <vulnerability ID>
-# Comments start with #
+# Format: one vulnerability ID per line (e.g. CVE-2020-1234)
+# Lines starting with # are comments.
 
 # npm bundled packages in node:20-alpine base image
 CVE-2022-25858
@@ -20,6 +20,3 @@ CVE-2025-45902
 CVE-2026-23950
 CVE-2026-24842
 CVE-2026-26960
-
-# Generic base-image noise accepted at the image level
-GHSA-*.json
