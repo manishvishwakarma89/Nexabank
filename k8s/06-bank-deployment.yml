@@ -55,7 +55,7 @@ spec:
       containers:
         - name: bankapp
           # ⚠️  Pinned to an immutable tag by CI (update-k8s stage). Never run :latest in prod.
-          image: manishvishwa801/nexabank-backend:11-1767c4b
+          image: manishvishwa801/nexabank-backend:12-c79dfb8
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5000
