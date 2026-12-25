@@ -309,11 +309,16 @@ pipeline {
                 }
 
                 /* ── Amazon ECR (production registry) ── */
-                withCredentials([usernamePassword(credentialsId: 'aws-credentials',
-                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
-                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                withCredentials([fileCredentials(credentialsId: 'aws-credentials',
+                                                 variable: 'AWS_CREDENTIALS_FILE')]) {
                     sh '''
                         set -euo pipefail
+                        # aws-credentials is a Secret file (standard AWS credentials format)
+                        mkdir -p ~/.aws
+                        cp "${AWS_CREDENTIALS_FILE}" ~/.aws/credentials
+                        chmod 600 ~/.aws/credentials
+                        printf '[default]\nregion = %s\noutput = json\n' "${AWS_REGION}" > ~/.aws/config
+
                         # Derive AWS account ID at runtime for ECR registry URI
                         AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
                         ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
