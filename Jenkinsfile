@@ -36,7 +36,6 @@ pipeline {
         string(name: 'AWS_REGION', defaultValue: 'us-west-2', description: 'AWS region')
         string(name: 'K8S_NAMESPACE', defaultValue: 'nexabankapp', description: 'Target Kubernetes namespace')
         string(name: 'DOCKERHUB_NAMESPACE', defaultValue: 'manishvishwa801', description: 'Docker Hub namespace')
-        string(name: 'ECR_REPOSITORY_PREFIX', defaultValue: '${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/nexabank', description: 'ECR repo prefix')
         booleanParam(name: 'SKIP_TESTS', defaultValue: false, description: 'Skip unit/test stage')
         booleanParam(name: 'AUTO_DEPLOY', defaultValue: false, description: 'Auto-deploy to EKS after successful build/push')
         booleanParam(name: 'FORCE_LATEST', defaultValue: false, description: 'Also tag/push :latest (discouraged on prod)')
@@ -54,8 +53,9 @@ pipeline {
         IMAGE_TAG        = "${env.BUILD_NUMBER}-${GIT_COMMIT_SHORT}"
 
         // ECR fully-qualified image names (production registry)
-        ECR_FRONTEND_IMAGE = "${params.ECR_REPOSITORY_PREFIX}-frontend"
-        ECR_BACKEND_IMAGE  = "${params.ECR_REPOSITORY_PREFIX}-backend"
+        // AWS_ACCOUNT_ID and ECR_REGISTRY are derived at runtime via aws sts get-caller-identity
+        ECR_FRONTEND_IMAGE = "nexabank-frontend"
+        ECR_BACKEND_IMAGE  = "nexabank-backend"
 
         // Kubernetes / EKS
         K8S_NAMESPACE     = "${params.K8S_NAMESPACE}"
@@ -328,13 +328,21 @@ pipeline {
                                                   passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
                     sh '''
                         set -euo pipefail
+                        # Derive AWS account ID at runtime for ECR registry URI
+                        AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+                        ECR_REGISTRY="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+                        ECR_FRONTEND_IMAGE="${ECR_REGISTRY}/nexabank-frontend"
+                        ECR_BACKEND_IMAGE="${ECR_REGISTRY}/nexabank-backend"
+
                         aws ecr get-login-password --region "${AWS_REGION}" | \\
-                            docker login --username AWS --password-stdin "${ECR_REPOSITORY_PREFIX%/*}"
+                            docker login --username AWS --password-stdin "${ECR_REGISTRY}"
+                        aws ecr describe-repositories --repository-names nexabank-frontend nexabank-backend \\
+                            || { aws ecr create-repository --repository-name nexabank-frontend; aws ecr create-repository --repository-name nexabank-backend; }
                         docker tag ${FRONTEND_IMAGE}:${IMAGE_TAG} ${ECR_FRONTEND_IMAGE}:${IMAGE_TAG}
                         docker tag ${BACKEND_IMAGE}:${IMAGE_TAG} ${ECR_BACKEND_IMAGE}:${IMAGE_TAG}
                         docker push ${ECR_FRONTEND_IMAGE}:${IMAGE_TAG}
                         docker push ${ECR_BACKEND_IMAGE}:${IMAGE_TAG}
-                        docker logout "${ECR_REPOSITORY_PREFIX%/*}"
+                        docker logout "${ECR_REGISTRY}"
                     '''
                 }
             }
@@ -369,7 +377,7 @@ pipeline {
                         else
                             git add ${K8S_DIR}
                             git commit -m "ci: update images to ${IMAGE_TAG} [skip ci]"
-                            git push https://${GIT_USER}:${GIT_TOKEN}@${GIT_REMOTE} HEAD:${env.BRANCH_NAME ?: 'main'}
+                            git push https://${GIT_USER}:${GIT_TOKEN}@${GIT_REMOTE} HEAD:${BRANCH_NAME:-main}
                             echo "✅ Manifests updated and pushed to ${env.BRANCH_NAME ?: 'main'}"
                         fi
                     '''
