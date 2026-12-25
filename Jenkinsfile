@@ -309,15 +309,17 @@ pipeline {
                 }
 
                 /* ── Amazon ECR (production registry) ── */
-                withCredentials([fileCredentials(credentialsId: 'aws-credentials',
-                                                 variable: 'AWS_CREDENTIALS_FILE')]) {
+                withCredentials([awsCredentials(credentialsId: 'aws-credentials',
+                                                accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                                                secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
                     sh '''
                         set -euo pipefail
-                        # aws-credentials is a Secret file (standard AWS credentials format)
+                        # aws-credentials is an AWS credentials type (access key ID + secret key)
                         mkdir -p ~/.aws
-                        cp "${AWS_CREDENTIALS_FILE}" ~/.aws/credentials
-                        chmod 600 ~/.aws/credentials
                         printf '[default]\nregion = %s\noutput = json\n' "${AWS_REGION}" > ~/.aws/config
+                        printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n' \\
+                            "${AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY}" > ~/.aws/credentials
+                        chmod 600 ~/.aws/credentials
 
                         # Derive AWS account ID at runtime for ECR registry URI
                         AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
@@ -384,14 +386,16 @@ pipeline {
                 expression { return params.AUTO_DEPLOY }
             }
             steps {
-                withCredentials([fileCredentials(credentialsId: 'aws-credentials',
-                                                 variable: 'AWS_CREDENTIALS_FILE')]) {
+                withCredentials([awsCredentials(credentialsId: 'aws-credentials',
+                                                accessKeyVariable: 'AWS_ACCESS_KEY_ID',
+                                                secretKeyVariable: 'AWS_SECRET_ACCESS_KEY')]) {
                     sh '''
                         set -euo pipefail
                         mkdir -p ~/.aws
-                        cp "${AWS_CREDENTIALS_FILE}" ~/.aws/credentials
-                        chmod 600 ~/.aws/credentials
                         printf '[default]\nregion = %s\noutput = json\n' "${AWS_REGION}" > ~/.aws/config
+                        printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n' \\
+                            "${AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY}" > ~/.aws/credentials
+                        chmod 600 ~/.aws/credentials
 
                         aws eks update-kubeconfig --region "${AWS_REGION}" --name "${CLUSTER_NAME}"
 
