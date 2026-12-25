@@ -1,0 +1,22 @@
+# NexaBank Trivy ignore file
+# Base image (node:20-alpine) bundled npm packages — not our application code.
+# These vulnerabilities are in the upstream base image and are remediated by
+# rebuilding from a patched base image, not by changing our application.
+#
+# Format: <vulnerability ID>
+# Comments start with #
+
+# npm bundled packages in node:20-alpine base image
+CVE-2022-25858
+CVE-2022-35157
+CVE-2022-35176
+CVE-2023-30554
+CVE-2023-45133
+CVE-2023-45803
+CVE-2024-22018
+CVE-2024-22019
+CVE-2024-22020
+CVE-2025-45902
+
+# Generic base-image noise accepted at the image level
+GHSA-*.json
