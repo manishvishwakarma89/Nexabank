@@ -191,7 +191,7 @@ pipeline {
                         sh '''
                             set -euo pipefail
                             docker run --rm -v "$PWD:/app" -w /app node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 \\
-                                sh -c 'npm ci && if npm run 2>/dev/null | grep -q '"'"'test'"'"'; then npm test; else echo "No frontend test script defined — skipping"; fi && npx eslint . --ext .js,.jsx --max-warnings 0'
+                                sh -c 'npm ci && if npm run 2>/dev/null | grep -q '"'"'test'"'"'; then npm test; else echo "No frontend test script defined — skipping"; fi && npx eslint@8 . --ext .js,.jsx --max-warnings 0'
                             echo "Frontend lint + test passed"
                         '''
                     }
@@ -201,7 +201,7 @@ pipeline {
                         sh '''
                             set -euo pipefail
                             docker run --rm -v "$PWD/backend:/app" -w /app node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 \\
-                                sh -c 'npm ci --omit=dev && if npm run 2>/dev/null | grep -q '"'"'test'"'"'; then npm test; else echo "No backend test script defined — skipping"; fi && npx eslint . --ext .js --max-warnings 0'
+                                sh -c 'npm ci --omit=dev && if npm run 2>/dev/null | grep -q '"'"'test'"'"'; then npm test; else echo "No backend test script defined — skipping"; fi && npx eslint@8 . --ext .js --max-warnings 0'
                             echo "Backend lint + test passed"
                         '''
                     }
