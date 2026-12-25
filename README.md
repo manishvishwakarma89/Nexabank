@@ -8,6 +8,8 @@
 [![Node.js](https://img.shields.io/badge/Node.js-20-339933.svg)](backend/)
 [![MongoDB](https://img.shields.io/badge/MongoDB-7-47A248.svg)](docker-compose.yml)
 [![Docker](https://img.shields.io/badge/Docker-Compose-2496ED.svg)](docker-compose.yml)
+<img width="1829" height="963" alt="Screenshot From 2026-12-11 16-14-07" src="https://github.com/user-attachments/assets/d07ee14d-bda0-4550-b8c0-4463a1125a0a" />
+<br>
 
 
 </div>
@@ -25,9 +27,10 @@
 7. [Configuration reference](#configuration-reference)
 8. [Docker setup](#docker-setup)
 9. [Repository layout](#repository-layout)
-10. [Troubleshooting](#troubleshooting)
-11. [Design decisions](#design-decisions)
-12. [Known limits](#known-limits)
+10. [Kubernetes deployment (kind)](#kubernetes-deployment-kind)
+11. [Troubleshooting](#troubleshooting)
+12. [Design decisions](#design-decisions)
+13. [Known limits](#known-limits)
 
 ---
 
@@ -228,6 +231,57 @@ Build one image on its own:
 docker build -t nexabank-frontend ./frontend
 docker build -t nexabank-backend ./backend
 ```
+
+---
+
+## Kubernetes deployment (kind)
+
+The `k8s/` directory holds manifests for deploying NexaBank on a local [kind](https://kind.sigs.k8s.io/) cluster. The cluster runs one control-plane node and two workers, with port 5000 mapped to the host.
+
+**Create the cluster**
+
+```bash
+kind create cluster --config k8s/kind-config.yml --name bankapp-cluster
+```
+
+**Apply the manifests**
+
+```bash
+kubectl apply -f k8s/01-namespace.yml
+kubectl apply -f k8s/02-configmap.yml
+kubectl apply -f k8s/03-secrets.yml
+kubectl apply -f k8s/04-pv.yml
+kubectl apply -f k8s/05-pvc.yml
+kubectl apply -f k8s/mongo-deployment.yml
+kubectl apply -f k8s/06-bank-deployment.yml
+kubectl apply -f k8s/bankapp-frontend-deploy.yml
+kubectl apply -f k8s/07-redis-deployment.yml
+kubectl apply -f k8s/service.yml
+```
+
+The frontend and backend Deployments each tolerate both `control-plane` and `master` taints so they schedule on kind nodes, use `imagePullPolicy: IfNotPresent` for offline `:latest` images, and include `initialDelaySeconds` on their probes. The frontend gets `MONGODB_URI` and `JWT_SECRET` through `envFrom` from the existing configmap/secret — without these, registration fails with `MONGODB_URI is not set in .env.local`.
+
+**Verify rollouts**
+
+```bash
+kubectl rollout status deploy/mongo -n nexabankapp
+kubectl rollout status deploy/nexabankapp-deployment -n nexabankapp
+kubectl rollout status deploy/nexabank-frontend -n nexabankapp
+kubectl rollout status deploy/redis -n nexabankapp
+```
+
+**Access the app**
+
+The frontend Service is `ClusterIP` on port `3000`. Port-forward it to test locally:
+
+```bash
+kubectl port-forward service/nexabank-frontend-service -n nexabankapp 3000:3000
+# then open http://localhost:3000/register
+```
+
+**Notes**
+- External ingress (Gateway API / Envoy Gateway + cert-manager) is described in `k8s/gateway.yml` and requires Gateway API CRDs installed on the cluster.
+- Redis is deployed but not yet wired into the frontend.
 
 ---
 

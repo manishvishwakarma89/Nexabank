@@ -1,6 +1,6 @@
-import { HttpError } from "./auth";
-import User from "@/models/User";
-import Transaction from "@/models/Transaction";
+import { HttpError } from "./auth.js";
+import User from "../models/User.js";
+import Transaction from "../models/Transaction.js";
 
 // Takes money out of the main balance in ONE atomic step (never goes negative).
 export async function debit(userId, amount, msg = "Insufficient funds") {

@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: nexabankapp-config
+  namespace: nexabankapp
+data:
+  REDIS_URL: "redis://redis-service:6379"
+  JWT_SECRET: "c0463a30ebaab186334922beb2dd56bdc8716dc9508a8efda543a704f88b0727"
+  CACHE_TTL: "60"
+  

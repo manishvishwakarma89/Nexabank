@@ -1,0 +1,69 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nexabank-frontend
+  namespace: nexabankapp
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: nexabank-frontend
+  template:
+    metadata:
+      labels:
+        app: nexabank-frontend
+    spec:
+      tolerations:
+      - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      - key: node-role.kubernetes.io/master
+        operator: Exists
+        effect: NoSchedule
+      containers:
+      - name: frontend
+        image: manishvishwa801/nexabank-frontend:latest
+        imagePullPolicy: IfNotPresent
+        envFrom:
+          - configMapRef:
+              name: nexabankapp-config
+          - secretRef:
+              name: nexabankapp-secret
+        ports:
+        - containerPort: 3000
+        resources:
+          requests:
+            cpu: 50m
+            memory: 64Mi
+          limits:
+            cpu: 250m
+            memory: 128Mi
+        readinessProbe:
+          httpGet:
+            path: /
+            port: 3000
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 6
+        livenessProbe:
+          httpGet:
+            path: /
+            port: 3000
+          initialDelaySeconds: 20
+          periodSeconds: 20
+          timeoutSeconds: 3
+          failureThreshold: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: nexabank-frontend-service
+  namespace: nexabankapp
+spec:
+  type: ClusterIP
+  selector:
+    app: nexabank-frontend
+  ports:
+  - port: 3000
+    targetPort: 3000
