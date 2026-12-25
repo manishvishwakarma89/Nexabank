@@ -1,0 +1,52 @@
+# ─── Pod Disruption Budgets — ensure availability during voluntary disruptions ───
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: backend-pdb
+  namespace: nexabankapp
+  labels:
+    app: nexabankapp
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: nexabankapp
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: frontend-pdb
+  namespace: nexabankapp
+  labels:
+    app: nexabank-frontend
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: nexabank-frontend
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: mongo-pdb
+  namespace: nexabankapp
+  labels:
+    app: mongo
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: mongo
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: redis-pdb
+  namespace: nexabankapp
+  labels:
+    app: redis
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: redis

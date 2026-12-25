@@ -3,19 +3,42 @@ kind: Deployment
 metadata:
   name: nexabankapp-deployment
   namespace: nexabankapp
+  labels:
+    app: nexabankapp
+    tier: backend
 spec:
-  replicas: 1
+  replicas: 2
   selector:
     matchLabels:
       app: nexabankapp
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
   template:
     metadata:
       labels:
         app: nexabankapp
+        tier: backend
     spec:
+      # Tolerate control-plane so workloads schedule on kind/single-node EKS
+      tolerations:
+        - key: "node-role.kubernetes.io/control-plane"
+          operator: "Exists"
+          effect: "NoSchedule"
+        - key: "node-role.kubernetes.io/master"
+          operator: "Exists"
+          effect: "NoSchedule"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
       initContainers:
         - name: wait-for-mongo
-          image: busybox:1.36
+          image: busybox:1.36@sha256:2d3875a18351a23b2f9f38c999571f7024a1baa78a1f87c949101ae238891f5e
+          imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c", "until nc -z mongo-service 27017; do sleep 2; done"]
           resources:
             requests:
@@ -24,19 +47,19 @@ spec:
             limits:
               memory: "64Mi"
               cpu: "100m"
-      tolerations:
-        - key: "node-role.kubernetes.io/control-plane"
-          operator: "Exists"
-          effect: "NoSchedule"
-        - key: "node-role.kubernetes.io/master"
-          operator: "Exists"
-          effect: "NoSchedule"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
       containers:
         - name: bankapp
+          # ⚠️  Pinned to an immutable tag by CI (update-k8s stage). Never run :latest in prod.
           image: manishvishwa801/nexabank-backend:latest
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 5000
+              name: http
           envFrom:
             - configMapRef:
                 name: nexabankapp-config
@@ -49,17 +72,28 @@ spec:
             limits:
               memory: "512Mi"
               cpu: "500m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
           readinessProbe:
             httpGet:
               path: /health
               port: 5000
             initialDelaySeconds: 10
-            failureThreshold: 15
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /health
               port: 5000
             initialDelaySeconds: 30
             periodSeconds: 10
+            timeoutSeconds: 5
             failureThreshold: 5
-            
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 10"]  # allow in-flight requests to drain

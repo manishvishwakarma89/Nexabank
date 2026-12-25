@@ -1,0 +1,382 @@
+name: CI — lint, test, build, scan, and push images
+
+on:
+  push:
+    branches: [main, cicd, release/*]
+  pull_request:
+    branches: [main, cicd]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Deployment target"
+        required: false
+        default: "staging"
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+  # Needed to write OIDC tokens for AWS ECR and to create/check PR comments
+  id-token: write
+  pull-requests: write
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: public.ecr.aws
+  # Docker Hub namespace
+  DOCKERHUB_NAMESPACE: manishvishwa801
+  FRONTEND_IMAGE: ${{ env.DOCKERHUB_NAMESPACE }}/nexabank-frontend
+  BACKEND_IMAGE: ${{ env.DOCKERHUB_NAMESPACE }}/nexabank-backend
+  # ECR (production registry)
+  AWS_REGION: us-west-2
+  ECR_FRONTEND_IMAGE: nexabank-frontend
+  ECR_BACKEND_IMAGE: nexabank-backend
+  K8S_NAMESPACE: nexabankapp
+  CLUSTER_NAME: akirashop-eks-cluster
+  # Frontend build-time config
+  NEXT_PUBLIC_API_URL: https://52.27.60.240.nip.io
+
+jobs:
+  /* ─────────────────────────────────────────────────────────
+     initialize — validate tooling
+     ───────────────────────────────────────────────────────── */
+  initialize:
+    name: Initialize
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      sha: ${{ steps.git.outputs.sha }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - id: git
+        run: echo "sha=$(git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Validate tooling versions
+        run: |
+          echo "Node: $(node --version)"
+          echo "Docker: $(docker --version)"
+          echo "Trivy: $(trivy --version || echo 'trivy not installed')"
+
+  /* ─────────────────────────────────────────────────────────
+     lint — frontend + backend ESLint
+     ───────────────────────────────────────────────────────── */
+  lint:
+    name: Lint
+    needs: initialize
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies (root)
+        run: npm ci
+
+      - name: Run ESLint (root / frontend)
+        run: npx eslint . --ext .js,.jsx --max-warnings 0
+
+      - name: Run ESLint (backend)
+        working-directory: backend
+        run: |
+          npm ci --omit=dev
+          npx eslint . --ext .js --max-warnings 0
+
+  /* ─────────────────────────────────────────────────────────
+     test — unit tests (fail if a test script exists and fails)
+     ───────────────────────────────────────────────────────── */
+  test:
+    name: Test
+    needs: initialize
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Run root tests (if defined)
+        run: |
+          if npm run 2>/dev/null | grep -q '"test"'; then
+            npm test
+          else
+            echo "No root test script — skipping"
+          fi
+
+      - name: Run backend tests (if defined)
+        working-directory: backend
+        run: |
+          npm ci --omit=dev
+          if npm run 2>/dev/null | grep -q '"test"'; then
+            npm test
+          else
+            echo "No backend test script — skipping"
+          fi
+
+  /* ─────────────────────────────────────────────────────────
+     dependency-scan — npm audit
+     ───────────────────────────────────────────────────────── */
+  dependency-scan:
+    name: Dependency Scan
+    needs: initialize
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Verify lockfile installs cleanly
+        run: npm ci
+
+      - name: Audit production dependencies (fail on high/critical)
+        run: npm audit --omit=dev --audit-level=high
+
+  /* ─────────────────────────────────────────────────────────
+     secret-scan — gitleaks
+     ───────────────────────────────────────────────────────── */
+  secret-scan:
+    name: Secret Scan
+    needs: initialize
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Run Gitleaks
+        uses: gitleaks/gitleaks-action@v3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+
+  /* ─────────────────────────────────────────────────────────
+     docker-scan — Hadolint on Dockerfiles
+     ───────────────────────────────────────────────────────── */
+  docker-scan:
+    name: Dockerfile Scan
+    needs: initialize
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      matrix:
+        dockerfile: [frontend/Dockerfile, backend/Dockerfile]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Run Hadolint
+        uses: hadolint/hadolint-action@v3.1.0
+        with:
+          dockerfile: ${{ matrix.dockerfile }}
+          failure-threshold: warning
+
+  /* ─────────────────────────────────────────────────────────
+     build — parallel frontend + backend Docker images (Buildx)
+     ───────────────────────────────────────────────────────── */
+  build:
+    name: Build
+    needs: [lint, test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Docker meta (tags & labels)
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.FRONTEND_IMAGE }},${{ env.BACKEND_IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=sha
+            type=raw,value=latest,enable=${{ github.ref_name == 'main' || github.ref_name == 'cicd' }}
+
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Build both images in parallel using Buildx
+      - name: Build frontend image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./frontend/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            NEXT_PUBLIC_API_URL=${{ env.NEXT_PUBLIC_API_URL }}
+
+      - name: Build backend image
+        uses: docker/build-push-action@v7
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  /* ─────────────────────────────────────────────────────────
+     trivy — image vulnerability scan (built images)
+     ───────────────────────────────────────────────────────── */
+  trivy:
+    name: Trivy Scan
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        image: [${{ env.FRONTEND_IMAGE }}, ${{ env.BACKEND_IMAGE }}]
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Run Trivy vulnerability scan
+        uses: aquasecurity/trivy-action@master
+        with:
+          image: '${{ matrix.image }}:${{ needs.build.outputs.tags }}'
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: 1
+          format: sarif
+          output: trivy-results.sarif
+
+      - name: Upload Trivy results to GitHub Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif
+
+  /* ─────────────────────────────────────────────────────────
+     push-ecr — push to Amazon ECR (production registry)
+     ───────────────────────────────────────────────────────── */
+  push-ecr:
+    name: Push to ECR
+    needs: trivy
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/cicd'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Tag and push images to ECR
+        run: |
+          aws ecr describe-repositories --repository-names ${{ env.ECR_FRONTEND_IMAGE }} ${{ env.ECR_BACKEND_IMAGE }} \
+            || aws ecr create-repository --repository-name ${{ env.ECR_FRONTEND_IMAGE }} \
+            && aws ecr create-repository --repository-name ${{ env.ECR_BACKEND_IMAGE }}
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          TAG="${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          docker pull ${{ env.FRONTEND_IMAGE }}:${TAG} || true
+          docker pull ${{ env.BACKEND_IMAGE }}:${TAG} || true
+          docker tag ${{ env.FRONTEND_IMAGE }}:${TAG} ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_IMAGE }}:${TAG}
+          docker tag ${{ env.BACKEND_IMAGE }}:${TAG} ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND_IMAGE }}:${TAG}
+          docker push ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_FRONTEND_IMAGE }}:${TAG}
+          docker push ${{ steps.login-ecr.outputs.registry }}/${{ env.ECR_BACKEND_IMAGE }}:${TAG}
+          echo "IMAGE_TAG=${TAG}" >> "$GITHUB_OUTPUT"
+        id: tag
+
+      - name: Output ECR image tag
+        run: echo "ECR image tag: ${{ steps.tag.outputs.IMAGE_TAG }}"
+
+  /* ─────────────────────────────────────────────────────────
+     update-k8s — pin immutable image tag in K8s manifests
+     ───────────────────────────────────────────────────────── */
+  update-k8s:
+    name: Update K8s Manifests
+    needs: push-ecr
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/cicd'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          persist-credentials: true
+
+      - name: Pin image tag in manifests
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          TAG="${GITHUB_RUN_NUMBER}-${SHORT_SHA}"
+          sed -i.bak "s|image: ${{ env.FRONTEND_IMAGE }}:.*|image: ${{ env.FRONTEND_IMAGE }}:${TAG}|" k8s/bankapp-frontend-deploy.yml
+          sed -i.bak "s|image: ${{ env.BACKEND_IMAGE }}:.*|image: ${{ env.BACKEND_IMAGE }}:${TAG}|" k8s/06-bank-deployment.yml
+          rm -f k8s/bankapp-frontend-deploy.yml.bak k8s/06-bank-deployment.yml.bak
+
+      - name: Commit and push manifest updates
+        run: |
+          git config user.name "GitHub Actions"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git diff --quiet k8s; then
+            echo "No manifest changes to commit"
+          else
+            git add k8s
+            git commit -m "ci: update images to ${TAG} [skip ci]"
+            git push
+          fi
+
+  /* ─────────────────────────────────────────────────────────
+     notify — Slack notification on completion
+     ───────────────────────────────────────────────────────── */
+  notify:
+    name: Notify
+    needs: [build, trivy, push-ecr, update-k8s]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Summarise CI result
+        run: |
+          echo "CI build ${{ github.run_number }} (${{ github.sha }}) finished."
+          echo "Build status: ${{ join(needs.*.result, ', ') }}"
+          echo "See: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"

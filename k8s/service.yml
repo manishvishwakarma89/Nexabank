@@ -3,18 +3,23 @@ kind: Service
 metadata:
   name: mongo-service
   namespace: nexabankapp
+  labels:
+    app: mongo
 spec:
   selector:
     app: mongo
   ports:
     - port: 27017
-      targetPort: 27017 
+      targetPort: 27017
+      name: mongo
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: nexabankapp-service
   namespace: nexabankapp
+  labels:
+    app: nexabankapp
 spec:
   type: ClusterIP
   sessionAffinity: ClientIP
@@ -26,4 +31,4 @@ spec:
   ports:
     - port: 5000
       targetPort: 5000
-      
+      name: http

@@ -6,7 +6,8 @@
   "description": "NexaBank backend API — Node.js, Express, MongoDB with Redis cache-aside",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "test": "node --test"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

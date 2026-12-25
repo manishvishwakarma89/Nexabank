@@ -3,10 +3,12 @@ kind: PersistentVolumeClaim
 metadata:
   name: mongo-pvc
   namespace: nexabankapp
+  labels:
+    app: mongo
 spec:
   storageClassName: manual
   accessModes:
     - ReadWriteOnce
   resources:
     requests:
-      storage: 5Gi
+      storage: 10Gi

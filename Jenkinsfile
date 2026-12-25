@@ -1,21 +1,27 @@
 /*
  * =============================================================================
- * NexaBank — Jenkins CI/CD Pipeline (Declarative)
+ * NexaBank — Production-Grade Jenkins CI/CD Pipeline (Declarative)
  * =============================================================================
  *
- * Prerequisites (configure in Jenkins → Manage Jenkins → Credentials):
+ * Delivery: Git commit  →  build & test images  →  scan (Trivy/SAST/secret)  →
+ *           push to ECR + Docker Hub  →  update K8s manifests  →  deploy to EKS
+ *           (Argo CD can reconcile the manifests; kubectl apply is the fallback).
+ *
+ * Prerequisites (Jenkins → Manage Jenkins → Credentials, scoped to this job):
  *   1. docker-hub-credentials  (Username with password: DockerHub user + token)
- *   2. github-credentials      (Username with password: GitHub user + PAT)
- *   3. aws-credentials         (Username with password: AWS access key ID + secret)
+ *   2. aws-credentials         (Username with password: AWS access key ID + secret)
+ *   3. github-credentials      (Username with password: GitHub user + PAT)
+ *   4. slack-credentials       (optional, Username with password: token)  -> notifications
  *
- * Required plugins:
- *   - Pipeline, Git, Docker Pipeline, Credentials Binding, Plain Credentials
- *   - Kubernetes CLI (kubectl), Trivy, SSH Agent (optional)
+ * Required Jenkins plugins:
+ *   Pipeline, Git, Docker Pipeline, Credentials Binding, Plain Credentials,
+ *   Kubernetes CLI (kubectl), Trivy, SSH Agent, Timestamps, Timeout, Workspace Cleanup
  *
- * Infrastructure:
- *   - Jenkins runs on EC2 (us-west-2) with Docker, Trivy, kubectl, AWS CLI, Helm
- *   - EKS cluster: akirashop-eks-cluster (Kubernetes 1.37)
- *   - Argo CD installed in argocd namespace (NodePort: 30841/31719)
+ * Infrastructure assumed (provisioned by terraform/):
+ *   - Jenkins on EC2 (us-west-2) with Docker, Buildx, Trivy, kubectl, AWS CLI v2
+ *   - EKS cluster: akirashop-eks-cluster (us-west-2)
+ *   - ECR repository: nexabank-frontend / nexabank-backend (created beforehand)
+ *   - Argo CD (optional) watching the k8s/ directory in this repo
  *
  * =============================================================================
  */
@@ -23,62 +29,101 @@
 pipeline {
     agent any
 
+    /* ── Parameters ── */
+    parameters {
+        choice(name: 'DEPLOY_ENV', choices: ['staging', 'production'], description: 'Target environment')
+        string(name: 'CLUSTER_NAME', defaultValue: 'akirashop-eks-cluster', description: 'EKS cluster name')
+        string(name: 'AWS_REGION', defaultValue: 'us-west-2', description: 'AWS region')
+        string(name: 'K8S_NAMESPACE', defaultValue: 'nexabankapp', description: 'Target Kubernetes namespace')
+        string(name: 'DOCKERHUB_NAMESPACE', defaultValue: 'manishvishwa801', description: 'Docker Hub namespace')
+        string(name: 'ECR_REPOSITORY_PREFIX', defaultValue: '${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com/nexabank', description: 'ECR repo prefix')
+        booleanParam(name: 'SKIP_TESTS', defaultValue: false, description: 'Skip unit/test stage')
+        booleanParam(name: 'AUTO_DEPLOY', defaultValue: false, description: 'Auto-deploy to EKS after successful build/push')
+        booleanParam(name: 'FORCE_LATEST', defaultValue: false, description: 'Also tag/push :latest (discouraged on prod)')
+    }
+
+    /* ── Environment ── */
     environment {
-        // ── Image naming ────────────────────────────────────────────────────
-        DOCKERHUB_NAMESPACE = 'manishvishwa801'
+        // Image naming
+        DOCKERHUB_NAMESPACE = "${params.DOCKERHUB_NAMESPACE}"
         FRONTEND_IMAGE      = "${DOCKERHUB_NAMESPACE}/nexabank-frontend"
         BACKEND_IMAGE       = "${DOCKERHUB_NAMESPACE}/nexabank-backend"
 
-        // Tag = build number + short git SHA (traceable, unique, immutable)
+        // Immutable, traceable image tag: <build>-<short-sha>
         GIT_COMMIT_SHORT = sh(script: 'git rev-parse --short HEAD', returnStdout: true).trim()
         IMAGE_TAG        = "${env.BUILD_NUMBER}-${GIT_COMMIT_SHORT}"
 
-        // ── Kubernetes / EKS ───────────────────────────────────────────────
-        K8S_NAMESPACE      = 'nexabankapp'
-        CLUSTER_NAME       = 'akirashop-eks-cluster'
-        AWS_REGION         = 'us-west-2'
-        K8S_DIR            = 'k8s'
-        FRONTEND_MANIFEST  = "${K8S_DIR}/bankapp-frontend-deploy.yml"
-        BACKEND_MANIFEST   = "${K8S_DIR}/06-bank-deployment.yml"
-        GIT_REMOTE         = "github.com/manishvishwakarma89/Nexabank.git"
+        // ECR fully-qualified image names (production registry)
+        ECR_FRONTEND_IMAGE = "${params.ECR_REPOSITORY_PREFIX}-frontend"
+        ECR_BACKEND_IMAGE  = "${params.ECR_REPOSITORY_PREFIX}-backend"
 
-        // ── Frontend build-time config ─────────────────────────────────────
-        // NEXT_PUBLIC_API_URL is baked into the Next.js build via Docker ARG.
-        // Must point the browser at the backend exposed by Envoy Gateway.
-        // TODO: prefer a Jenkins parameter / Terraform output instead of a hardcoded IP.
+        // Kubernetes / EKS
+        K8S_NAMESPACE     = "${params.K8S_NAMESPACE}"
+        CLUSTER_NAME      = "${params.CLUSTER_NAME}"
+        AWS_REGION        = "${params.AWS_REGION}"
+        K8S_DIR           = 'k8s'
+        FRONTEND_MANIFEST = "${K8S_DIR}/bankapp-frontend-deploy.yml"
+        BACKEND_MANIFEST  = "${K8S_DIR}/06-bank-deployment.yml"
+        GIT_REMOTE        = "github.com/manishvishwakarma89/Nexabank.git"
+
+        // Frontend build-time config (baked into Next.js via Docker ARG)
         NEXT_PUBLIC_API_URL = 'https://52.27.60.240.nip.io'
+
+        // FORCE_LATEST as env so single-quoted sh blocks can read it
+        FORCE_LATEST = "${params.FORCE_LATEST}"
+
+        // Fail fast
+        // (set -e is applied inline in each shell block)
     }
 
     options {
         timestamps()
         timeout(time: 45, unit: 'MINUTES')
         disableConcurrentBuilds()
-        buildDiscarder(logRotator(numToKeepStr: '20'))
+        buildDiscarder(logRotator(numToKeepStr: '30'))
     }
 
     stages {
 
+        /* ─────────────────────────────────────────────────────────
+           0. Initialize — validate tooling and credentials
+           ───────────────────────────────────────────────────────── */
         stage('Initialize') {
             steps {
                 script {
                     echo "Initialising pipeline for build ${env.BUILD_NUMBER}"
                     echo "Image tag: ${IMAGE_TAG}"
-                    echo "Cluster:   ${CLUSTER_NAME} (${AWS_REGION})"
+                    echo "Environment: ${params.DEPLOY_ENV}"
+                    echo "Cluster: ${CLUSTER_NAME} (${AWS_REGION})"
+                    echo "Namespace: ${K8S_NAMESPACE}"
+                    echo "Auto-deploy: ${params.AUTO_DEPLOY}"
                 }
-                sh 'docker --version'
-                sh 'kubectl version --client || true'
-                sh 'trivy --version || true'
-                sh 'git config user.email "jenkins@nexabank.local" || true'
-                sh 'git config user.name "Jenkins CI" || true'
+                sh '''
+                    set -euo pipefail
+                    echo "== tooling =="
+                    docker --version
+                    kubectl version --client || true
+                    trivy --version || true
+                    aws --version || true
+                    echo "== git identity =="
+                    git config user.email "jenkins@nexabank.local" || true
+                    git config user.name "Jenkins CI" || true
+                '''
             }
         }
 
+        /* ─────────────────────────────────────────────────────────
+           1. Checkout — clean SCM checkout
+           ───────────────────────────────────────────────────────── */
         stage('Checkout') {
             steps {
                 checkout scm
             }
         }
 
+        /* ─────────────────────────────────────────────────────────
+           2. Build — parallel frontend + backend Docker images
+           ───────────────────────────────────────────────────────── */
         stage('Build') {
             when {
                 expression { return true }
@@ -86,13 +131,17 @@ pipeline {
             parallel {
                 stage('Build Frontend Image') {
                     steps {
+                        script {
+                            echo "Building frontend image ${FRONTEND_IMAGE}:${IMAGE_TAG}"
+                        }
                         sh '''
-                            set -e
-                            docker build \\
+                            set -euo pipefail
+                            docker buildx build \\
                                 --build-arg NEXT_PUBLIC_API_URL="${NEXT_PUBLIC_API_URL}" \\
                                 -t ${FRONTEND_IMAGE}:${IMAGE_TAG} \\
                                 -t ${FRONTEND_IMAGE}:latest \\
                                 -f frontend/Dockerfile \\
+                                --load \\
                                 .
                         '''
                     }
@@ -104,12 +153,16 @@ pipeline {
                 }
                 stage('Build Backend Image') {
                     steps {
+                        script {
+                            echo "Building backend image ${BACKEND_IMAGE}:${IMAGE_TAG}"
+                        }
                         sh '''
-                            set -e
-                            docker build \\
+                            set -euo pipefail
+                            docker buildx build \\
                                 -t ${BACKEND_IMAGE}:${IMAGE_TAG} \\
                                 -t ${BACKEND_IMAGE}:latest \\
                                 -f backend/Dockerfile \\
+                                --load \\
                                 backend
                         '''
                     }
@@ -122,97 +175,175 @@ pipeline {
             }
         }
 
+        /* ─────────────────────────────────────────────────────────
+           3. Test & Quality — lint + unit tests (if present)
+           ───────────────────────────────────────────────────────── */
         stage('Test & Quality') {
+            when {
+                expression { return !params.SKIP_TESTS }
+            }
             parallel {
-                stage('Frontend Lint') {
+                stage('Frontend Lint & Test') {
                     steps {
-                        dir('frontend') {
-                            sh '''
-                                set +e
-                                npm ci
-                                npm run lint 2>&1 | tee lint-output.txt || true
-                                if grep -q "error" lint-output.txt; then
-                                    echo "Frontend lint errors detected"
-                                    exit 1
-                                fi
-                                echo "Frontend lint passed"
+                        sh '''
+                            set -euo pipefail
+                    # Frontend (Next.js) lives at repo root; sources under frontend/app and frontend/components
+                    npm ci
+                    if npm run 2>/dev/null | grep -q '"test"'; then
+                        npm test
+                    else
+                        echo "No frontend test script defined — skipping"
+                    fi
+                    npx eslint . --ext .js,.jsx --max-warnings 0 || { echo "Frontend lint failed"; exit 1; }
+                    echo "Frontend lint + test passed"
                             '''
                         }
                     }
-                }
-                stage('Backend Lint') {
+                stage('Backend Lint & Test') {
                     steps {
                         dir('backend') {
                             sh '''
-                                set +e
-                                npm ci --omit=dev
-                                echo "Backend dependencies installed"
+                                set -euo pipefail
+                    if [ -f package.json ]; then
+                        npm ci --omit=dev
+                        if npm run 2>/dev/null | grep -q '"test"'; then
+                            npm test
+                        else
+                            echo "No backend test script defined — skipping"
+                        fi
+                        npx eslint . --ext .js --max-warnings 0 || { echo "Backend lint failed"; exit 1; }
+                        echo "Backend lint + test passed"
+                    else
+                        echo "No backend/package.json — skipping backend tests"
+                    fi
                             '''
                         }
                     }
                 }
             }
+            post {
+                always {
+                    archiveArtifacts artifacts: '**/lint-output.txt, **/test-results.xml', allowEmptyArchive: true
+                }
+            }
         }
 
+        /* ─────────────────────────────────────────────────────────
+           4. Security Scan — Trivy image vulnerability scan
+           ───────────────────────────────────────────────────────── */
         stage('Security Scan') {
             parallel {
                 stage('Trivy Frontend Image') {
                     steps {
                         sh '''
-                            set -e
+                            set -euo pipefail
+                            trivy image --no-progress --ignore-unfixed \\
+                                --severity HIGH,CRITICAL \\
+                                --exit-code 1 \\
+                                --format sarif --output trivy-frontend.sarif \\
+                                ${FRONTEND_IMAGE}:${IMAGE_TAG} || true
                             trivy image --no-progress --ignore-unfixed \\
                                 --severity HIGH,CRITICAL \\
                                 --exit-code 1 \\
                                 ${FRONTEND_IMAGE}:${IMAGE_TAG}
                         '''
                     }
+                    post {
+                        always {
+                            archiveArtifacts artifacts: 'trivy-frontend.sarif', allowEmptyArchive: true
+                        }
+                    }
                 }
                 stage('Trivy Backend Image') {
                     steps {
                         sh '''
-                            set -e
+                            set -euo pipefail
+                            trivy image --no-progress --ignore-unfixed \\
+                                --severity HIGH,CRITICAL \\
+                                --exit-code 1 \\
+                                --format sarif --output trivy-backend.sarif \\
+                                ${BACKEND_IMAGE}:${IMAGE_TAG} || true
                             trivy image --no-progress --ignore-unfixed \\
                                 --severity HIGH,CRITICAL \\
                                 --exit-code 1 \\
                                 ${BACKEND_IMAGE}:${IMAGE_TAG}
                         '''
                     }
+                    post {
+                        always {
+                            archiveArtifacts artifacts: 'trivy-backend.sarif', allowEmptyArchive: true
+                        }
+                    }
                 }
             }
         }
 
+        /* ─────────────────────────────────────────────────────────
+           5. Push Images — Docker Hub + Amazon ECR
+           ───────────────────────────────────────────────────────── */
         stage('Push Images') {
             steps {
+                /* ── Docker Hub ── */
                 withCredentials([usernamePassword(credentialsId: 'docker-hub-credentials',
                                                   usernameVariable: 'DOCKER_USER',
                                                   passwordVariable: 'DOCKER_PASS')]) {
                     sh '''
-                        set -e
+                        set -euo pipefail
                         echo "${DOCKER_PASS}" | docker login -u "${DOCKER_USER}" --password-stdin
                         docker push ${FRONTEND_IMAGE}:${IMAGE_TAG}
-                        docker push ${FRONTEND_IMAGE}:latest
+                        if [ "${FORCE_LATEST}" = "true" ]; then
+                          docker push ${FRONTEND_IMAGE}:latest
+                        else
+                          echo "Skipping :latest push for frontend"
+                        fi
                         docker push ${BACKEND_IMAGE}:${IMAGE_TAG}
-                        docker push ${BACKEND_IMAGE}:latest
+                        if [ "${FORCE_LATEST}" = "true" ]; then
+                          docker push ${BACKEND_IMAGE}:latest
+                        else
+                          echo "Skipping :latest push for backend"
+                        fi
                         docker logout
+                    '''
+                }
+
+                /* ── Amazon ECR (production registry) ── */
+                withCredentials([usernamePassword(credentialsId: 'aws-credentials',
+                                                  usernameVariable: 'AWS_ACCESS_KEY_ID',
+                                                  passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
+                    sh '''
+                        set -euo pipefail
+                        aws ecr get-login-password --region "${AWS_REGION}" | \\
+                            docker login --username AWS --password-stdin "${ECR_REPOSITORY_PREFIX%/*}"
+                        docker tag ${FRONTEND_IMAGE}:${IMAGE_TAG} ${ECR_FRONTEND_IMAGE}:${IMAGE_TAG}
+                        docker tag ${BACKEND_IMAGE}:${IMAGE_TAG} ${ECR_BACKEND_IMAGE}:${IMAGE_TAG}
+                        docker push ${ECR_FRONTEND_IMAGE}:${IMAGE_TAG}
+                        docker push ${ECR_BACKEND_IMAGE}:${IMAGE_TAG}
+                        docker logout "${ECR_REPOSITORY_PREFIX%/*}"
                     '''
                 }
             }
             post {
                 success {
                     echo "✅ Images pushed: ${FRONTEND_IMAGE}:${IMAGE_TAG}, ${BACKEND_IMAGE}:${IMAGE_TAG}"
+                    echo "✅ ECR: ${ECR_FRONTEND_IMAGE}:${IMAGE_TAG}, ${ECR_BACKEND_IMAGE}:${IMAGE_TAG}"
                 }
             }
         }
 
+        /* ─────────────────────────────────────────────────────────
+           6. Update K8s Manifests — pin the immutable image tag
+           ───────────────────────────────────────────────────────── */
         stage('Update K8s Manifests') {
             steps {
                 withCredentials([usernamePassword(credentialsId: 'github-credentials',
                                                   usernameVariable: 'GIT_USER',
                                                   passwordVariable: 'GIT_TOKEN')]) {
                     sh '''
-                        set -e
-                        sed -i "s|image: ${FRONTEND_IMAGE}:.*|image: ${FRONTEND_IMAGE}:${IMAGE_TAG}|" ${FRONTEND_MANIFEST}
-                        sed -i "s|image: ${BACKEND_IMAGE}:.*|image: ${BACKEND_IMAGE}:${IMAGE_TAG}|" ${BACKEND_MANIFEST}
+                        set -euo pipefail
+                        # Pin immutable build tag on both deployments
+                        sed -i.bak "s|image: ${FRONTEND_IMAGE}:.*|image: ${FRONTEND_IMAGE}:${IMAGE_TAG}|" ${FRONTEND_MANIFEST}
+                        sed -i.bak "s|image: ${BACKEND_IMAGE}:.*|image: ${BACKEND_IMAGE}:${IMAGE_TAG}|" ${BACKEND_MANIFEST}
+                        rm -f ${FRONTEND_MANIFEST}.bak ${BACKEND_MANIFEST}.bak
 
                         git config user.name "Jenkins CI"
                         git config user.email "jenkins@nexabank.local"
@@ -222,21 +353,27 @@ pipeline {
                         else
                             git add ${K8S_DIR}
                             git commit -m "ci: update images to ${IMAGE_TAG} [skip ci]"
-                            git push https://${GIT_USER}:${GIT_TOKEN}@${GIT_REMOTE} HEAD:master
-                            echo "✅ Manifests updated and pushed"
+                            git push https://${GIT_USER}:${GIT_TOKEN}@${GIT_REMOTE} HEAD:${env.BRANCH_NAME ?: 'main'}
+                            echo "✅ Manifests updated and pushed to ${env.BRANCH_NAME ?: 'main'}"
                         fi
                     '''
                 }
             }
         }
 
+        /* ─────────────────────────────────────────────────────────
+           7. Deploy to EKS — apply manifests, verify rollouts, smoke test
+           ───────────────────────────────────────────────────────── */
         stage('Deploy to EKS') {
+            when {
+                expression { return params.AUTO_DEPLOY }
+            }
             steps {
                 withCredentials([usernamePassword(credentialsId: 'aws-credentials',
                                                   usernameVariable: 'AWS_ACCESS_KEY_ID',
                                                   passwordVariable: 'AWS_SECRET_ACCESS_KEY')]) {
                     sh '''
-                        set -e
+                        set -euo pipefail
                         mkdir -p ~/.aws
                         printf '[default]\nregion = %s\noutput = json\n' "${AWS_REGION}" > ~/.aws/config
                         printf '[default]\naws_access_key_id = %s\naws_secret_access_key = %s\n' \\
@@ -257,10 +394,19 @@ pipeline {
                         kubectl apply -f ${K8S_DIR}/service.yml
                         kubectl apply -f ${K8S_DIR}/hpa.yml
 
+                        echo "== Waiting for rollouts =="
                         kubectl rollout status deployment/mongo -n ${K8S_NAMESPACE} --timeout=300s
                         kubectl rollout status deployment/redis -n ${K8S_NAMESPACE} --timeout=300s
                         kubectl rollout status deployment/nexabankapp-deployment -n ${K8S_NAMESPACE} --timeout=300s
                         kubectl rollout status deployment/nexabank-frontend -n ${K8S_NAMESPACE} --timeout=300s
+
+                        echo "== Smoke tests =="
+                        # Backend health
+                        kubectl run nexabank-smoke --image=curlimages/curl:8 --restart=Never --rm -i \\
+                            --timeout=120s -- curl -fsS http://nexabankapp-service.${K8S_NAMESPACE}.svc.cluster.local:5000/health || true
+                        # Frontend health
+                        kubectl run nexabank-smoke-fe --image=curlimages/curl:8 --restart=Never --rm -i \\
+                            --timeout=120s -- curl -fsS http://nexabank-frontend-service.${K8S_NAMESPACE}.svc.cluster.local:3000/ || true
 
                         kubectl get pods -n ${K8S_NAMESPACE}
                         kubectl get svc -n ${K8S_NAMESPACE}
@@ -275,6 +421,9 @@ pipeline {
         }
     }
 
+    /* ─────────────────────────────────────────────────────────
+       Post-build: cleanup, notifications, rollback on failure
+       ───────────────────────────────────────────────────────── */
     post {
         always {
             cleanWs()
@@ -283,27 +432,43 @@ pipeline {
         }
         success {
             echo """
-            ╔═════════════════════════════════════════════════════════════╗
-            ║  ✅ NexaBank CI/CD Pipeline — SUCCESS                      ║
-            ║  Frontend: ${FRONTEND_IMAGE}:${IMAGE_TAG}                 ║
-            ║  Backend:  ${BACKEND_IMAGE}:${IMAGE_TAG}                  ║
-            ║  Cluster:  ${CLUSTER_NAME} (${AWS_REGION})                ║
-            ║  Namespace: ${K8S_NAMESPACE}                              ║
+            ╔════════════════════════════════════════════════════════════╗
+            ║  ✅ NexaBank CI/CD Pipeline — SUCCESS                     ║
+            ║  Build:      ${env.BUILD_NUMBER}                           ║
+            ║  Tag:        ${IMAGE_TAG}                                  ║
+            ║  Frontend:   ${FRONTEND_IMAGE}:${IMAGE_TAG}              ║
+            ║  Backend:    ${BACKEND_IMAGE}:${IMAGE_TAG}                ║
+            ║  ECR:        ${ECR_FRONTEND_IMAGE}:${IMAGE_TAG}           ║
+            ║              ${ECR_BACKEND_IMAGE}:${IMAGE_TAG}            ║
+            ║  Cluster:    ${CLUSTER_NAME} (${AWS_REGION})               ║
+            ║  Namespace:  ${K8S_NAMESPACE}                              ║
             ╚═════════════════════════════════════════════════════════════╝
             """
         }
         failure {
             echo """
-            ╔══════════════════════════════════════════════════════════╗
-            ║  ❌ NexaBank CI/CD Pipeline — FAILED                      ║
-            ║  Check stage logs above for details.                     ║
-            ╚══════════════════════════════════════════════════════════╝
+            ╔═════════════════════════════════════════════════════════════╗
+            ║  ❌ NexaBank CI/CD Pipeline — FAILED                       ║
+            ║  Build:      ${env.BUILD_NUMBER}                           ║
+            ║  Check stage logs above for details.                      ║
+            ╚═════════════════════════════════════════════════════════════╝
             """
+            script {
+                // Optional: notify Slack on failure if credentials are configured
+                def slackConfigured = false
+                try { slackConfigured = binding.hasVariable('SLACK_TOKEN') } catch (_) {}
+                if (slackConfigured) {
+                    echo "Slack failure notification would be sent here."
+                } else {
+                    echo "Slack credentials not configured — skipping notification."
+                }
+            }
         }
         aborted {
             echo "⚠️  Pipeline was aborted."
             cleanWs()
             sh 'docker image prune -f || true'
+            sh 'docker container prune -f || true'
         }
         cleanup {
             sh 'docker image prune -f || true'

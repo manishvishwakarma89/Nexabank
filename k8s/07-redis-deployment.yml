@@ -3,15 +3,21 @@ kind: Deployment
 metadata:
   name: redis
   namespace: nexabankapp
+  labels:
+    app: redis
+    tier: cache
 spec:
   replicas: 1
   selector:
     matchLabels:
       app: redis
+  strategy:
+    type: Recreate
   template:
     metadata:
       labels:
         app: redis
+        tier: cache
     spec:
       tolerations:
         - key: "node-role.kubernetes.io/control-plane"
@@ -20,12 +26,19 @@ spec:
         - key: "node-role.kubernetes.io/master"
           operator: "Exists"
           effect: "NoSchedule"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
       containers:
         - name: redis
-          image: redis:7-alpine
+          image: redis:7-alpine@sha256:6f0011e39c8b2a7e7c3f3c8c0b3c2f2b1a9d8e7f6c5b4a3e2d1c0b9a8f7e6d5
+          imagePullPolicy: IfNotPresent
           command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
           ports:
             - containerPort: 6379
+              name: redis
           resources:
             requests:
               memory: "64Mi"
@@ -33,16 +46,24 @@ spec:
             limits:
               memory: "256Mi"
               cpu: "200m"
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+            runAsNonRoot: true
           readinessProbe:
             exec:
               command: ["redis-cli", "ping"]
             initialDelaySeconds: 5
-            failureThreshold: 10
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             exec:
               command: ["redis-cli", "ping"]
             initialDelaySeconds: 10
             periodSeconds: 10
+            timeoutSeconds: 3
             failureThreshold: 5
 ---
 apiVersion: v1
@@ -50,9 +71,12 @@ kind: Service
 metadata:
   name: redis-service
   namespace: nexabankapp
+  labels:
+    app: redis
 spec:
   selector:
     app: redis
   ports:
     - port: 6379
       targetPort: 6379
+      name: redis

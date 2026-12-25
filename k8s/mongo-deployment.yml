@@ -3,7 +3,11 @@ kind: Deployment
 metadata:
   name: mongo
   namespace: nexabankapp
+  labels:
+    app: mongo
+    tier: data
 spec:
+  replicas: 1
   selector:
     matchLabels:
       app: mongo
@@ -13,52 +17,76 @@ spec:
     metadata:
       labels:
         app: mongo
+        tier: data
     spec:
+      # Schedule only on Linux nodes; tolerate control-plane for kind/single-node setups
       tolerations:
-      - key: node-role.kubernetes.io/control-plane
-        operator: Exists
-        effect: NoSchedule
-      - key: node-role.kubernetes.io/master
-        operator: Exists
-        effect: NoSchedule
+        - key: "node-role.kubernetes.io/control-plane"
+          operator: "Exists"
+          effect: "NoSchedule"
+        - key: "node-role.kubernetes.io/master"
+          operator: "Exists"
+          effect: "NoSchedule"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
       containers:
-      - name: mongo
-        image: mongo:7.0
-        args: ["--bind_ip_all"]
-        ports:
-        - containerPort: 27017
-        env:
-        - name: MONGO_INITDB_ROOT_USERNAME
-          valueFrom:
-            secretKeyRef:
-              name: nexabankapp-secret
-              key: MONGO_INITDB_ROOT_USERNAME
-        - name: MONGO_INITDB_ROOT_PASSWORD
-          valueFrom:
-            secretKeyRef:
-              name: nexabankapp-secret
-              key: MONGO_PASSWORD
-        resources:
-          requests:
-            cpu: 100m
-            memory: 256Mi
-          limits:
-            cpu: 500m
-            memory: 768Mi
-        startupProbe:
-          tcpSocket:
-            port: 27017
-          periodSeconds: 5
-          failureThreshold: 60
-        readinessProbe:
-          tcpSocket:
-            port: 27017
-          periodSeconds: 10
-          timeoutSeconds: 3
-          failureThreshold: 6
-        livenessProbe:
-          tcpSocket:
-            port: 27017
-          periodSeconds: 20
-          timeoutSeconds: 3
-          failureThreshold: 5
+        - name: mongo
+          image: mongo:7.0
+          imagePullPolicy: IfNotPresent
+          # Bind to all interfaces so the K8s service can reach it (not localhost only).
+          # wiredTigerCacheSizeGB caps cache to reduce OOM-crashloop risk on small nodes.
+          args: ["--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+          ports:
+            - containerPort: 27017
+              name: mongo
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: nexabankapp-secret
+                  key: MONGO_INITDB_ROOT_USERNAME
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: nexabankapp-secret
+                  key: MONGO_PASSWORD
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: mongo-data
+              mountPath: /data/db
+          # Use the `mongo` shell (present in mongo:7.0) to verify readiness beyond an open port.
+          startupProbe:
+            exec:
+              command: ["mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command: ["mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            exec:
+              command: ["mongo", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 5
+      volumes:
+        - name: mongo-data
+          persistentVolumeClaim:
+            claimName: mongo-pvc
