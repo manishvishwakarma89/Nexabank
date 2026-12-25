@@ -368,8 +368,8 @@ pipeline {
                         else
                             git add ${K8S_DIR}
                             git commit -m "ci: update images to ${IMAGE_TAG} [skip ci]"
-                            git push https://${GIT_USER}:${GIT_TOKEN}@${GIT_REMOTE} HEAD:${BRANCH_NAME:-main}
-                            echo "✅ Manifests updated and pushed to ${BRANCH_NAME:-main}"
+                            git push https://${GIT_USER}:${GIT_TOKEN}@${GIT_REMOTE} HEAD:\${BRANCH_NAME:-main}
+                            echo "✅ Manifests updated and pushed to \${BRANCH_NAME:-main}"
                         fi
                     '''
                 }
