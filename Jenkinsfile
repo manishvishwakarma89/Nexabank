@@ -200,8 +200,8 @@ pipeline {
                     steps {
                         sh '''
                             set -euo pipefail
-                            docker run --rm -v "$PWD/backend:/app" -w /app node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 \\
-                                sh -c 'npm ci --omit=dev && if npm run 2>/dev/null | grep -q '"'"'test'"'"'; then npm test; else echo "No backend test script defined — skipping"; fi && npx eslint@8 . --ext .js --max-warnings 0'
+                            docker run --rm -v "$PWD:/app" -w /app node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 \\
+                                sh -c 'npm ci --omit=dev --prefix backend && if npm run --prefix backend test 2>/dev/null | grep -q '"'"'test'"'"'; then npm run --prefix backend test; else echo "No backend test script defined — skipping"; fi && npx eslint@8 backend --ext .js --max-warnings 0'
                             echo "Backend lint + test passed"
                         '''
                     }
