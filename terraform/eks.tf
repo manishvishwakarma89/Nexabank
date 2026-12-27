@@ -23,7 +23,7 @@ control_plane_subnet_ids=module.vpc.intra_subnets
 
 # EKS Managed Node Group(s)
  eks_managed_node_group_defaults = {
-    instance_type=["c7i-flex.large"]
+    instance_type=["t2.medium"]
     attach_cluster_primary_security_group = true
 
  }
@@ -32,14 +32,14 @@ control_plane_subnet_ids=module.vpc.intra_subnets
         min_size= 2
         max_size= 4
         desired_size = 2
-      instance_types = ["c7i-flex.large"]
+      instance_types = ["t2.medium"]
       capacity_type  = "SPOT"
       disk_size = 35 
       use_custom_launch_template = false  # Important to apply disk size!
      tags = {
         Name = "mss-demo-ng"
         Environment = "dev"
-        ExtraTag = "e-commerce-app"
+        ExtraTag = "nexabank-app"
       }
     }
   }
