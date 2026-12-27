@@ -1,0 +1,15 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: nexabankapp
+  namespace: argocd
+spec:
+  description: NexaBank application project
+  sourceRepos:
+    - https://github.com/manishvishwakarma89/Nexabank.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: nexabankapp
+  clusterResourceWhitelist:
+    - group: '*'
+      kind: '*'
