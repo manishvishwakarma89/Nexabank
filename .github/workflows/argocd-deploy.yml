@@ -46,7 +46,7 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: arn:aws:iam::183631313725:role/nexabank-gha-eks-deployer
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Install kubectl
