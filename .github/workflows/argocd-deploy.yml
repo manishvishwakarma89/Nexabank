@@ -1,0 +1,87 @@
+name: ArgoCD Deploy to EKS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'argocd/**'
+      - 'k8s/**'
+      - '.github/workflows/argocd-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Deployment target"
+        required: false
+        default: "production"
+        type: choice
+        options:
+          - production
+
+permissions:
+  contents: read
+  id-token: write      # OIDC for AWS
+  pull-requests: write
+
+env:
+  AWS_REGION: us-west-2
+  CLUSTER_NAME: nexabank-eks-cluster
+  K8S_NAMESPACE: nexabankapp
+  ARGOCD_NAMESPACE: argocd
+  ARGOCD_VERSION: v2.11.6
+
+jobs:
+  deploy:
+    name: Deploy ArgoCD + register Application
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install kubectl
+        run: |
+          curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+          install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+          kubectl version --client
+
+      - name: Install eksctl (waiter for cluster readiness)
+        run: |
+          curl -sLO "https://github.com/eksctl-io/eksctl/releases/latest/download/eksctl_$(uname -s)_amd64.tar.gz"
+          tar -xzf eksctl_$(uname -s)_amd64.tar.gz -C /tmp && install /tmp/eksctl /usr/local/bin
+          eksctl version
+
+      - name: Update kubeconfig for EKS cluster
+        run: |
+          aws eks update-kubeconfig --region ${{ env.AWS_REGION }} --name ${{ env.CLUSTER_NAME }}
+          kubectl cluster-info
+
+      - name: Verify EKS cluster is reachable
+        run: |
+          kubectl get nodes
+
+      - name: Install ArgoCD (namespace + CRDs + controller)
+        run: |
+          kubectl create namespace ${{ env.ARGOCD_NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+          kubectl apply -n ${{ env.ARGOCD_NAMESPACE }} -f "https://raw.githubusercontent.com/argoproj/argo-cd/${{ env.ARGOCD_VERSION }}/manifests/install.yaml"
+
+      - name: Wait for ArgoCD to be ready
+        run: |
+          kubectl -n ${{ env.ARGOCD_NAMESPACE }} rollout status deploy/argocd-server --timeout=300s
+          kubectl -n ${{ env.ARGOCD_NAMESPACE }} rollout status deploy/argocd-repo-server --timeout=300s
+          kubectl -n ${{ env.ARGOCD_NAMESPACE }} rollout status deploy/argocd-application-controller --timeout=300s
+
+      - name: Apply AppProject + Application (GitOps registration)
+        run: |
+          kubectl apply -f argocd/appproject.yaml
+          kubectl apply -f argocd/application.yaml
+
+      - name: Wait for Application to sync
+        run: |
+          echo "ArgoCD Application 'nexabankapp' registered. It will auto-sync the k8s manifests into namespace ${{ env.K8S_NAMESPACE }}."
+          kubectl -n ${{ env.ARGOCD_NAMESPACE }} get applications.argoproj.io nexabankapp

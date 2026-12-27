@@ -37,7 +37,7 @@ env:
   ECR_FRONTEND_IMAGE: nexabank-frontend
   ECR_BACKEND_IMAGE: nexabank-backend
   K8S_NAMESPACE: nexabankapp
-  CLUSTER_NAME: akirashop-eks-cluster
+  CLUSTER_NAME: nexabank-eks-cluster
   # Frontend build-time config
   NEXT_PUBLIC_API_URL: https://52.27.60.240.nip.io
 
