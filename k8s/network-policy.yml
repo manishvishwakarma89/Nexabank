@@ -1,5 +1,4 @@
-# ─── Network Policies — default-deny, least-privilege egress/ingress ──────────
-# Applied in the nexabankapp namespace. Pods can only talk to what they need.
+# Network policies for the nexabankapp namespace: default-deny, least-privilege.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -13,7 +12,7 @@ spec:
     - Ingress
     - Egress
 ---
-# Backend can be reached by frontend + gateway, and calls mongo + redis.
+# Backend: accepts traffic from the frontend; calls MongoDB, Redis, and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -36,27 +35,19 @@ spec:
           podSelector:
             matchLabels:
               app: nexabank-frontend
-        - namespaceSelector:
-            matchLabels:
-              name: nexabankapp
-          podSelector:
-            matchLabels:
-              app: nexabank-frontend
       ports:
         - protocol: TCP
           port: 5000
   egress:
-    # DNS
     - to:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
-        ports:
-          - protocol: UDP
-            port: 53
-          - protocol: TCP
-            port: 53
-    # MongoDB
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
     - to:
         - podSelector:
             matchLabels:
@@ -64,7 +55,6 @@ spec:
       ports:
         - protocol: TCP
           port: 27017
-    # Redis
     - to:
         - podSelector:
             matchLabels:
@@ -73,7 +63,7 @@ spec:
         - protocol: TCP
           port: 6379
 ---
-# Frontend can be reached by the gateway; calls the backend API.
+# Frontend: accepts traffic from the nexabankapp namespace; calls the backend and DNS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -101,11 +91,11 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
-        ports:
-          - protocol: UDP
-            port: 53
-          - protocol: TCP
-            port: 53
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
     - to:
         - podSelector:
             matchLabels:
@@ -114,7 +104,7 @@ spec:
         - protocol: TCP
           port: 5000
 ---
-# MongoDB: accepts from backend only.
+# MongoDB: accepts traffic from the backend only; DNS egress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -142,13 +132,13 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
-        ports:
-          - protocol: UDP
-            port: 53
-          - protocol: TCP
-            port: 53
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
 ---
-# Redis: accepts from backend only.
+# Redis: accepts traffic from the backend only; DNS egress.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -176,8 +166,8 @@ spec:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: kube-system
-        ports:
-          - protocol: UDP
-            port: 53
-          - protocol: TCP
-            port: 53
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
